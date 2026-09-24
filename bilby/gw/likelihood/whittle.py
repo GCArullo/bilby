@@ -7,38 +7,46 @@ from scipy.integrate import quad
 from ...core.likelihood import Likelihood
 from ...core.prior import DeltaFunction, PriorDict
 from ...core.utils import logger
+from .. import utils as gwutils
 from .base import GravitationalWaveTransient
+from .frequency_bands import ParametricNoiseFrequencyBands
 
 
-class _WhittleNoiseOnlyLikelihood(Likelihood):
-    """Auxiliary likelihood for marginalizing Whittle PSD-level evidence."""
+class _GaussianParametricNoiseOnlyLikelihood(Likelihood):
+    """Auxiliary likelihood for marginalizing parametric PSD evidence."""
 
-    def __init__(self, whittle_likelihood):
+    def __init__(self, gaussian_parametric_likelihood):
         super().__init__()
-        self.whittle_likelihood = whittle_likelihood
+        self.gaussian_parametric_likelihood = gaussian_parametric_likelihood
 
     def log_likelihood(self, parameters):
-        return self.whittle_likelihood._noise_log_likelihood_from_parameters(
-            parameters
+        return (
+            self.gaussian_parametric_likelihood._noise_log_likelihood_from_parameters(
+                parameters
+            )
         )
 
     def noise_log_likelihood(self):
         return 0.0
 
 
-class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
+class GaussianParametricGravitationalWaveTransient(
+    ParametricNoiseFrequencyBands, GravitationalWaveTransient
+):
     """
     Gaussian frequency-domain likelihood with sampled PSD scale parameters.
 
     The PSD in each frequency band is multiplied by ``10**log_psd_scale``. With
     all log scales fixed to zero this reduces to the standard Gaussian
-    ``GravitationalWaveTransient``. With sampled log scales this is the Whittle
-    per-band noise-level likelihood used in HyperWave.
+    ``GravitationalWaveTransient``. The scales can be shared by all detectors
+    or sampled independently for each detector.
     """
 
     _NOISE_EVIDENCE_QUADRATURE_EPSABS = 0.0
     _NOISE_EVIDENCE_QUADRATURE_EPSREL = 1e-8
     _NOISE_EVIDENCE_QUADRATURE_LIMIT = 200
+
+    _band_count_attribute = "num_psd_frequency_bands"
 
     def __init__(
         self,
@@ -47,6 +55,8 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         log_psd_scale=0.0,
         infer_log_psd_scale=False,
         num_psd_frequency_bands=1,
+        frequency_band_edges=None,
+        detector_dependent_noise=False,
         time_marginalization=False,
         distance_marginalization=False,
         phase_marginalization=False,
@@ -73,11 +83,33 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             band. A value of zero keeps the input PSD unchanged.
         infer_log_psd_scale : bool
             If True, treat the PSD scale as sampled. For a single band this uses
-            ``log_psd_scale``; for multiple bands this uses
-            ``log_psd_scale_1``, ..., ``log_psd_scale_N``.
+            ``log_psd_scale``. Equal-width bands use ``log_psd_scale_1``, ...,
+            ``log_psd_scale_N``, while explicit ``frequency_band_edges`` name each
+            band after the frequencies it covers, ``log_psd_scale_20_25``, ...,
+            with '.' written as 'p'. You must add priors for each sampled
+            parameter, under exactly these names: any parameter not found by name
+            keeps its fixed value instead of being sampled. With
+            ``detector_dependent_noise=True``, the names are detector-specific:
+            ``log_psd_scale_H1``, or ``log_psd_scale_H1_1``, ..., or
+            ``log_psd_scale_H1_20_25``, ... .
         num_psd_frequency_bands : int
             Number of contiguous frequency bands spanning the active analysis
-            range. Each band has its own PSD scale.
+            range. Each band has its own PSD scale. Bands are of equal width; use
+            ``frequency_band_edges`` for unequal widths.
+        frequency_band_edges : array-like, dict, optional
+            Explicit band edges in Hz, as an increasing sequence of length
+            ``num_bands + 1``. This overrides ``num_psd_frequency_bands``, which is
+            then set from the number of edges. A dict keyed by detector name gives
+            each interferometer its own edges, which requires
+            ``detector_dependent_noise=True`` and an entry for every detector;
+            every detector must define the same number of bands, so that band `i`
+            of one detector and band `i` of another remain distinct parameters
+            covering different frequencies. Edges outside the active analysis range
+            are kept, and bands containing no active frequency simply do not
+            contribute.
+        detector_dependent_noise : bool
+            If True, use a distinct PSD scale for each detector and frequency
+            band. If False, share each band's scale across all detectors.
         noise_evidence_nlive : int, optional
             Number of live points to use when the noise evidence requires an
             auxiliary nested-sampling run.
@@ -98,7 +130,7 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             or calibration_marginalization
         ):
             raise ValueError(
-                "WhittleGravitationalWaveTransient does not support "
+                "GaussianParametricGravitationalWaveTransient does not support "
                 "time, distance, phase, or calibration marginalization"
             )
 
@@ -123,9 +155,13 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         self.num_psd_frequency_bands = self._validate_num_psd_frequency_bands(
             num_psd_frequency_bands
         )
+        self.detector_dependent_noise = bool(detector_dependent_noise)
+        self._detector_names = [ifo.name for ifo in self.interferometers]
+        # Explicit edges can override the band count, so resolve the bands before
+        # anything that is shaped by it, such as the fixed scale array below.
+        self._setup_frequency_bands(frequency_band_edges)
         self._fixed_log_psd_scale = self._coerce_log_psd_scale_array(log_psd_scale)
         self.infer_log_psd_scale = bool(infer_log_psd_scale)
-        self._frequency_band_edges = self._create_frequency_band_edges()
         self.noise_evidence_nlive = self._validate_noise_evidence_nlive(
             noise_evidence_nlive
         )
@@ -143,18 +179,30 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
     def log_psd_scale(self, parameters):
         """log10 PSD scale for this call, sampled or fixed at initialisation."""
         values = self._get_log_psd_scale_values(parameters)
+        if self.detector_dependent_noise:
+            if self.num_psd_frequency_bands == 1:
+                return values[:, 0].copy()
+            return values.copy()
         if self.num_psd_frequency_bands == 1:
             return float(values[0])
         return values.copy()
 
     @property
     def log_psd_scale_parameter_keys(self):
+        if self.detector_dependent_noise:
+            if self.num_psd_frequency_bands == 1:
+                return [
+                    f"log_psd_scale_{detector_name}"
+                    for detector_name in self._detector_names
+                ]
+            return [
+                f"log_psd_scale_{detector_name}_{suffix}"
+                for detector_name in self._detector_names
+                for suffix in self._band_suffixes(detector_name)
+            ]
         if self.num_psd_frequency_bands == 1:
             return ["log_psd_scale"]
-        return [
-            f"log_psd_scale_{index}"
-            for index in range(1, self.num_psd_frequency_bands + 1)
-        ]
+        return [f"log_psd_scale_{suffix}" for suffix in self._band_suffixes()]
 
     @property
     def noise_parameter_keys(self):
@@ -173,6 +221,8 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             log_psd_scale=self._fixed_log_psd_scale.tolist(),
             infer_log_psd_scale=self.infer_log_psd_scale,
             num_psd_frequency_bands=self.num_psd_frequency_bands,
+            frequency_band_edges=self._frequency_band_edges_meta_data(),
+            detector_dependent_noise=self.detector_dependent_noise,
             noise_evidence_method=self.noise_evidence_method,
         )
         return meta_data
@@ -243,14 +293,47 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
 
     def _coerce_log_psd_scale_array(self, log_psd_scale):
         values = np.asarray(log_psd_scale, dtype=float)
+        if not self.detector_dependent_noise:
+            if values.ndim == 0:
+                values = np.repeat(values[None], self.num_psd_frequency_bands)
+            elif values.ndim == 1 and len(values) == 1:
+                values = np.repeat(values, self.num_psd_frequency_bands)
+            elif values.ndim != 1 or len(values) != self.num_psd_frequency_bands:
+                raise ValueError(
+                    "log_psd_scale must be a scalar or an array with one entry "
+                    "per PSD frequency band"
+                )
+            return values.astype(float, copy=False)
+
+        shape = (len(self._detector_names), self.num_psd_frequency_bands)
         if values.ndim == 0:
-            values = np.repeat(values[None], self.num_psd_frequency_bands)
-        elif values.ndim == 1 and len(values) == 1:
-            values = np.repeat(values, self.num_psd_frequency_bands)
-        elif values.ndim != 1 or len(values) != self.num_psd_frequency_bands:
+            values = np.full(shape, float(values))
+        elif values.ndim == 1:
+            if len(values) == 1:
+                values = np.full(shape, float(values[0]))
+            elif len(values) == self.num_psd_frequency_bands:
+                values = np.tile(values, (len(self._detector_names), 1))
+            elif (
+                len(values) == len(self._detector_names)
+                and self.num_psd_frequency_bands == 1
+            ):
+                values = values[:, None]
+            else:
+                raise ValueError(
+                    "log_psd_scale must be scalar, have one entry per frequency "
+                    "band, one entry per detector when num_psd_frequency_bands=1, "
+                    "or have shape (num_detectors, num_psd_frequency_bands)"
+                )
+        elif values.ndim == 2:
+            if values.shape != shape:
+                raise ValueError(
+                    "log_psd_scale must have shape "
+                    "(num_detectors, num_psd_frequency_bands)"
+                )
+        else:
             raise ValueError(
-                "log_psd_scale must be a scalar or an array with one entry "
-                "per PSD frequency band"
+                "log_psd_scale must be scalar, one-dimensional, or "
+                "two-dimensional when detector_dependent_noise=True"
             )
         return values.astype(float, copy=False)
 
@@ -278,22 +361,33 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             self.num_psd_frequency_bands + 1,
         )
 
-    def _get_frequency_band_masks(self, frequencies):
-        frequencies = np.asarray(frequencies, dtype=float)
-        band_masks = []
-        for index, (lower, upper) in enumerate(
-            zip(self._frequency_band_edges[:-1], self._frequency_band_edges[1:])
-        ):
-            if index == self.num_psd_frequency_bands - 1:
-                band_mask = (frequencies >= lower) & (frequencies <= upper)
-            else:
-                band_mask = (frequencies >= lower) & (frequencies < upper)
-            band_masks.append(band_mask)
-        return band_masks
-
     def _get_log_psd_scale_values(self, parameters):
         if not self.infer_log_psd_scale:
             return self._fixed_log_psd_scale
+
+        if self.detector_dependent_noise:
+            if "log_psd_scale" in parameters:
+                return self._coerce_log_psd_scale_array(
+                    parameters["log_psd_scale"]
+                )
+            return self._coerce_log_psd_scale_array(
+                [
+                    [
+                        parameters.get(
+                            self._detector_log_psd_scale_parameter_key(
+                                detector_name, band_index
+                            ),
+                            self._fixed_log_psd_scale[
+                                detector_index, band_index
+                            ],
+                        )
+                        for band_index in range(self.num_psd_frequency_bands)
+                    ]
+                    for detector_index, detector_name in enumerate(
+                        self._detector_names
+                    )
+                ]
+            )
 
         if self.num_psd_frequency_bands == 1:
             return self._coerce_log_psd_scale_array(
@@ -312,6 +406,20 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
                 )
             ]
         )
+
+    def _detector_log_psd_scale_parameter_key(self, detector_name, band_index):
+        if self.num_psd_frequency_bands == 1:
+            return f"log_psd_scale_{detector_name}"
+        suffix = self._band_suffixes(detector_name)[band_index]
+        return f"log_psd_scale_{detector_name}_{suffix}"
+
+    def _get_detector_log_psd_scale_values(
+        self, log_psd_scale_values, detector_name
+    ):
+        if not self.detector_dependent_noise:
+            return log_psd_scale_values
+        detector_index = self._detector_names.index(detector_name)
+        return log_psd_scale_values[detector_index]
 
     def _resolve_likelihood_parameters(self, parameters):
         parameters = parameters.copy()
@@ -349,7 +457,7 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             residual = interferometer.frequency_domain_strain[mask] - h_f[mask]
 
         abs2 = residual.real ** 2 + residual.imag ** 2
-        band_masks = self._get_frequency_band_masks(frequencies)
+        band_masks = self._get_frequency_band_masks(frequencies, interferometer.name)
 
         logl = 0.0
         for log_psd_scale, band_mask in zip(log_psd_scale_values, band_masks):
@@ -368,10 +476,81 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
 
         return float(logl)
 
-    def _noise_log_likelihood_from_parameters(self, parameters):
-        log_psd_scale_values = self._get_active_log_psd_scale_values(
-            parameters,
+    def _corrected_power_spectral_density_array(
+        self, interferometer, log_psd_scale_values
+    ):
+        """PSD used by the Gaussian-parametric likelihood: the interferometer's
+        input PSD, masked to the active frequencies and scaled per band by
+        ``10**log_psd_scale``, exactly as in :meth:`_compute_detector_log_likelihood`."""
+        mask = interferometer.frequency_mask
+        frequencies = interferometer.frequency_array[mask]
+        psd = interferometer.power_spectral_density_array[mask].copy()
+        for log_psd_scale, band_mask in zip(
+            log_psd_scale_values,
+            self._get_frequency_band_masks(frequencies, interferometer.name),
+        ):
+            psd[band_mask] *= 10.0 ** log_psd_scale
+        return psd
+
+    def calculate_snrs(
+        self, waveform_polarizations, interferometer, *, return_array=True, parameters
+    ):
+        """
+        Compute the SNRs against the PSD scaled by the (inferred or fixed)
+        ``log_psd_scale``, so reported SNRs reflect the noise level the
+        Gaussian-parametric likelihood actually uses, rather than the
+        unscaled input PSD used by :meth:`Interferometer.optimal_snr_squared`.
+        """
+        if self.time_marginalization or self.calibration_marginalization:
+            raise NotImplementedError(
+                "GaussianParametricGravitationalWaveTransient does not support "
+                "time or calibration marginalization"
+            )
+
+        log_psd_scale_values = self._get_active_log_psd_scale_values(parameters)
+        if log_psd_scale_values is None:
+            raise ValueError(
+                "Invalid log_psd_scale values encountered while computing SNRs"
+            )
+        corrected_psd = self._corrected_power_spectral_density_array(
+            interferometer,
+            self._get_detector_log_psd_scale_values(
+                log_psd_scale_values, interferometer.name
+            ),
         )
+
+        signal = self._compute_full_waveform(
+            signal_polarizations=waveform_polarizations,
+            interferometer=interferometer,
+            parameters=parameters,
+        )
+        mask = interferometer.frequency_mask
+        if 'recalib_index' in parameters:
+            signal[mask] *= self.calibration_draws[interferometer.name][int(parameters['recalib_index'])]
+
+        d_inner_h = gwutils.noise_weighted_inner_product(
+            aa=signal[mask],
+            bb=interferometer.frequency_domain_strain[mask],
+            power_spectral_density=corrected_psd,
+            duration=interferometer.strain_data.duration,
+        )
+        optimal_snr_squared = gwutils.optimal_snr_squared(
+            signal=signal[mask],
+            power_spectral_density=corrected_psd,
+            duration=interferometer.strain_data.duration,
+        )
+        complex_matched_filter_snr = d_inner_h / (optimal_snr_squared ** 0.5)
+
+        return self._CalculatedSNRs(
+            d_inner_h=d_inner_h,
+            optimal_snr_squared=optimal_snr_squared.real,
+            complex_matched_filter_snr=complex_matched_filter_snr,
+            d_inner_h_array=None,
+            optimal_snr_squared_array=None,
+        )
+
+    def _noise_log_likelihood_from_parameters(self, parameters):
+        log_psd_scale_values = self._get_active_log_psd_scale_values(parameters)
         if log_psd_scale_values is None:
             return np.nan_to_num(-np.inf)
 
@@ -379,7 +558,9 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         for ifo in self.interferometers:
             detector_logl = self._compute_detector_log_likelihood(
                 interferometer=ifo,
-                log_psd_scale_values=log_psd_scale_values,
+                log_psd_scale_values=self._get_detector_log_psd_scale_values(
+                    log_psd_scale_values, ifo.name
+                ),
             )
             if not np.isfinite(detector_logl):
                 return np.nan_to_num(-np.inf)
@@ -387,14 +568,16 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         return float(logl)
 
     def _get_default_psd_parameter_dict(self):
-        log_psd_scale_values = self._get_log_psd_scale_values(dict())
         if not self.infer_log_psd_scale:
             return dict()
+        # With no sampled values supplied, the getter below falls back to the
+        # log_psd_scale fixed at initialisation.
+        log_psd_scale_values = self._get_log_psd_scale_values(dict())
         return {
             key: float(value)
             for key, value in zip(
                 self.log_psd_scale_parameter_keys,
-                log_psd_scale_values,
+                np.ravel(log_psd_scale_values),
             )
         }
 
@@ -464,7 +647,7 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         dimension = len(keys)
         if dimension not in (1, 2):
             raise ValueError(
-                "Whittle noise-evidence quadrature supports one or two "
+                "Gaussian-parametric noise-evidence quadrature supports one or two "
                 "sampled PSD parameters"
             )
 
@@ -532,7 +715,7 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             )
         if not np.isfinite(integral) or integral <= 0:
             raise RuntimeError(
-                "Whittle noise-evidence quadrature failed to return a "
+                "Gaussian-parametric noise-evidence quadrature failed to return a "
                 "positive finite integral"
             )
         return float(logl_reference + np.log(integral))
@@ -541,7 +724,7 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         from ...core.sampler import run_sampler
 
         return run_sampler(
-            likelihood=_WhittleNoiseOnlyLikelihood(self),
+            likelihood=_GaussianParametricNoiseOnlyLikelihood(self),
             priors=noise_priors,
             label=f"{getattr(self, 'label', 'label')}_noise",
             outdir=getattr(self, "outdir", "outdir"),
@@ -577,7 +760,9 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         for ifo in self.interferometers:
             detector_logl = self._compute_detector_log_likelihood(
                 interferometer=ifo,
-                log_psd_scale_values=log_psd_scale_values,
+                log_psd_scale_values=self._get_detector_log_psd_scale_values(
+                    log_psd_scale_values, ifo.name
+                ),
                 parameters=parameters,
                 waveform_polarizations=pols,
             )
@@ -605,7 +790,7 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             if len(noise_priors.non_fixed_keys) <= 2:
                 return self._noise_log_evidence_by_quadrature(noise_priors)
             logger.info(
-                "Whittle noise-evidence quadrature supports at most two "
+                "Gaussian-parametric noise-evidence quadrature supports at most two "
                 "sampled PSD parameters; falling back to nested sampling."
             )
 
@@ -627,16 +812,21 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
         signal_logl = 0.0
         noise_logl = 0.0
         for ifo in self.interferometers:
+            detector_log_psd_scale_values = (
+                self._get_detector_log_psd_scale_values(
+                    log_psd_scale_values, ifo.name
+                )
+            )
             detector_signal_logl = self._compute_detector_log_likelihood(
                 interferometer=ifo,
-                log_psd_scale_values=log_psd_scale_values,
+                log_psd_scale_values=detector_log_psd_scale_values,
                 parameters=parameters,
                 waveform_polarizations=pols,
                 include_log_normalization=False,
             )
             detector_noise_logl = self._compute_detector_log_likelihood(
                 interferometer=ifo,
-                log_psd_scale_values=log_psd_scale_values,
+                log_psd_scale_values=detector_log_psd_scale_values,
                 include_log_normalization=False,
             )
             if not np.isfinite(detector_signal_logl) or not np.isfinite(
@@ -671,9 +861,17 @@ class WhittleGravitationalWaveTransient(GravitationalWaveTransient):
             parameters[f"{interferometer.name}_log_likelihood"] = (
                 self._compute_detector_log_likelihood(
                     interferometer=interferometer,
-                    log_psd_scale_values=log_psd_scale_values,
+                    log_psd_scale_values=self._get_detector_log_psd_scale_values(
+                        log_psd_scale_values, interferometer.name
+                    ),
                     parameters=parameters,
                     waveform_polarizations=pols,
                 )
             )
         return parameters.copy()
+
+
+class WhittleGravitationalWaveTransient(
+    GaussianParametricGravitationalWaveTransient
+):
+    """Backward-compatible name for the Gaussian-parametric likelihood."""

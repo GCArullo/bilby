@@ -479,8 +479,8 @@ class PowerSpectralDensity(object):
         # their mixing to infinity to force those components to zero here.
         white_noise, frequencies = utils.create_white_noise(sampling_frequency, duration)
         mixing = np.full(len(frequencies), np.inf)
-        out_of_bounds = (frequencies < min(self.frequency_array)) | (
-            frequencies > max(self.frequency_array)
+        out_of_bounds = (frequencies < self.frequency_array.min()) | (
+            frequencies > self.frequency_array.max()
         )
         active_mask = ~out_of_bounds
         active_mask[0] = False

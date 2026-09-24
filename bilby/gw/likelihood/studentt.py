@@ -8,6 +8,7 @@ from ...core.likelihood import Likelihood
 from ...core.prior import DeltaFunction, PriorDict
 from ...core.utils import logger
 from .base import GravitationalWaveTransient
+from .frequency_bands import ParametricNoiseFrequencyBands
 
 
 class _StudentTNoiseOnlyLikelihood(Likelihood):
@@ -24,12 +25,16 @@ class _StudentTNoiseOnlyLikelihood(Likelihood):
         return 0.0
 
 
-class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
+class StudentTGravitationalWaveTransient(
+    ParametricNoiseFrequencyBands, GravitationalWaveTransient
+):
     """
     A simple heavy-tailed replacement for the standard Gaussian (Whittle) likelihood.
 
-    Model: per-frequency-bin complex Student-t for the residual r_k = d_k - h_k, with
-    scale set by the one-sided PSD S_n(f).
+    By default, each detector contributes an independent two-dimensional Student-t
+    density per active frequency bin. If ``joint=True``, detector residuals at the
+    same frequency are combined into one real residual vector whose dimension is
+    twice the number of contributing detectors.
     """
 
     _NOISE_EVIDENCE_QUADRATURE_EPSABS = 0.0
@@ -43,7 +48,10 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
         nu=8.0,
         infer_nu=False,
         num_frequency_bands=1,
+        frequency_band_edges=None,
         detector_dependent_nu=False,
+        detector_dependent_noise=None,
+        joint=False,
         time_marginalization=False,
         distance_marginalization=False,
         phase_marginalization=False,
@@ -71,17 +79,39 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             bands, or an array with one value per band.
         infer_nu : bool
             If True, treat the Student-t degrees of freedom as sampled parameters. For a single
-            frequency band this uses the parameter name 'nu'. For multiple bands this uses
-            'nu_1', ..., 'nu_N'; you must add priors for each sampled parameter. If
-            `detector_dependent_nu=True`, sampled parameters become detector-specific:
-            'nu_H1', ..., or 'nu_H1_1', ..., 'nu_L1_1', ... .
+            frequency band this uses the parameter name 'nu'. Equal-width bands use
+            'nu_1', ..., 'nu_N', while explicit `frequency_band_edges` name each band
+            after the frequencies it covers, 'nu_20_25', ..., with '.' written as 'p'.
+            You must add priors for each sampled parameter, under exactly these names:
+            any parameter not found by name keeps its fixed value instead of being
+            sampled. If `detector_dependent_noise=True`, sampled parameters become
+            detector-specific: 'nu_H1', ..., or 'nu_H1_1', ..., 'nu_L1_1', ..., or
+            'nu_H1_20_25', 'nu_L1_20_30', ... .
         num_frequency_bands : int
             Number of equispaced contiguous frequency bands spanning the total likelihood frequency range. Each band has
-            its own Student-t degrees of freedom parameter.
+            its own Student-t degrees of freedom parameter. Bands are of equal width;
+            use `frequency_band_edges` for unequal widths.
+        frequency_band_edges : array-like, dict, optional
+            Explicit band edges in Hz, as an increasing sequence of length
+            `num_bands + 1`. This overrides `num_frequency_bands`, which is then set
+            from the number of edges. A dict keyed by detector name gives each
+            interferometer its own edges, which requires
+            `detector_dependent_noise=True` and an entry for every detector; every
+            detector must define the same number of bands, so that band `i` of one
+            detector and band `i` of another remain distinct parameters covering
+            different frequencies. Edges outside the active analysis range are kept,
+            and bands containing no active frequency simply do not contribute.
         detector_dependent_nu : bool
+            Deprecated alias for `detector_dependent_noise`.
+        detector_dependent_noise : bool, optional
             If True, allow a distinct `nu` value for each interferometer (and for each
             frequency band if `num_frequency_bands > 1`). If False, the same `nu`
             values are shared by all detectors.
+        joint : bool
+            If True, combine detector residuals into one network Student-t density
+            per frequency bin. If False, the default, multiply independent
+            per-detector densities, including when `nu` is shared. Joint densities
+            require `detector_dependent_noise=False`.
         noise_evidence_nlive : int, optional
             Number of live points to use when the noise evidence requires an
             auxiliary nested-sampling run. If not provided, use the internal
@@ -96,9 +126,16 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             sampled, this falls back to the nested-sampling helper run.
             ``"nested"`` keeps the auxiliary dynesty calculation.
         kwargs :
-            Passed to GravitationalWaveTransient. (Note: time/distance/phase marginalization in
-            the base class assumes Gaussian structure; leave those False unless you re-derive them.)
+            Passed to GravitationalWaveTransient. Distance marginalization is
+            not supported. Time and phase marginalization in the base class
+            assume Gaussian structure.
         """
+        if distance_marginalization:
+            raise ValueError(
+                "StudentTGravitationalWaveTransient does not support "
+                "distance marginalization"
+            )
+
         # Keep the base-likelihood kwargs explicit so tools such as bilby_pipe
         # can discover and forward them when this class is selected by dotted path.
         super().__init__(
@@ -119,12 +156,23 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             **kwargs,
         )
 
-        self.num_frequency_bands   = self._validate_num_frequency_bands(num_frequency_bands)
-        self.detector_dependent_nu = bool(detector_dependent_nu)
+        self.num_frequency_bands = self._validate_num_frequency_bands(num_frequency_bands)
+        self.detector_dependent_noise = self._resolve_detector_dependent_noise(
+            detector_dependent_noise=detector_dependent_noise,
+            detector_dependent_nu=detector_dependent_nu,
+        )
+        self.detector_dependent_nu = self.detector_dependent_noise
+        self.joint                 = bool(joint)
+        if self.joint and self.detector_dependent_noise:
+            raise ValueError(
+                "joint=True requires detector_dependent_noise=False"
+            )
         self._detector_names       = [ifo.name for ifo in self.interferometers]
+        # Explicit edges can override the band count, so resolve the bands before
+        # anything that is shaped by it, such as the fixed nu array below.
+        self._setup_frequency_bands(frequency_band_edges)
         self._fixed_nu             = self._coerce_nu_array(nu)
         self.infer_nu              = bool(infer_nu)
-        self._frequency_band_edges = self._create_frequency_band_edges()
         self.noise_evidence_nlive  = self._validate_noise_evidence_nlive(
             noise_evidence_nlive
         )
@@ -153,7 +201,7 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
     def nu(self, parameters):
         """Degrees of freedom for this call, sampled or fixed at initialisation."""
         values = self._get_nu_values(parameters)
-        if not self.detector_dependent_nu:
+        if not self.detector_dependent_noise:
             if self.num_frequency_bands == 1:
                 return float(values[0])
             return values.copy()
@@ -164,18 +212,18 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
     @property
     def nu_parameter_keys(self):
 
-        if not self.detector_dependent_nu:
+        if not self.detector_dependent_noise:
             if self.num_frequency_bands == 1:
                 return ["nu"]
-            return [f"nu_{index}" for index in range(1, self.num_frequency_bands + 1)]
+            return [f"nu_{suffix}" for suffix in self._band_suffixes()]
 
         if self.num_frequency_bands == 1:
             return [f"nu_{detector_name}" for detector_name in self._detector_names]
 
         return [
-            f"nu_{detector_name}_{index}"
+            f"nu_{detector_name}_{suffix}"
             for detector_name in self._detector_names
-            for index in range(1, self.num_frequency_bands + 1)
+            for suffix in self._band_suffixes(detector_name)
         ]
 
     @property
@@ -187,6 +235,120 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             keys.insert(0, "nu")
         return keys
 
+    @staticmethod
+    def _gaussian_limit_statistics(nu, dimension=2):
+        if nu > 2.0:
+            variance_scale = nu / (nu - 2.0)
+            std_scale = np.sqrt(variance_scale)
+        else:
+            variance_scale = np.inf
+            std_scale = np.inf
+
+        log_likelihood_ratio = (
+            -0.5 * (nu + dimension) * np.log1p(dimension / nu)
+            + 0.5 * dimension
+        )
+        return dict(
+            variance_scale=variance_scale,
+            std_scale=std_scale,
+            relative_variance_error=variance_scale - 1.0,
+            relative_std_error=std_scale - 1.0,
+            log_likelihood_ratio_at_typical_radius=log_likelihood_ratio,
+        )
+
+    def print_gaussian_limit_diagnostic(self, priors):
+        """Print the closest Gaussian limit available within the nu priors."""
+        fixed_nus = dict(zip(self.nu_parameter_keys, np.ravel(self._fixed_nu)))
+        noise_priors = (
+            self._get_noise_evidence_priors(priors) if self.infer_nu else None
+        )
+        rows = []
+        dimensions_by_band = [
+            np.array([2], dtype=int)
+            for _ in range(self.num_frequency_bands)
+        ]
+        if self.joint:
+            active_frequencies = [
+                interferometer.frequency_array[interferometer.frequency_mask]
+                for interferometer in self.interferometers
+                if np.any(interferometer.frequency_mask)
+            ]
+            network_frequencies, active_counts = np.unique(
+                np.concatenate(active_frequencies), return_counts=True
+            )
+            dimensions_by_band = [
+                np.unique(2 * active_counts[band_mask])
+                for band_mask in self._get_frequency_band_masks(network_frequencies)
+            ]
+
+        for parameter_index, key in enumerate(self.nu_parameter_keys):
+            if self.infer_nu:
+                prior = (
+                    noise_priors["nu"]
+                    if "nu" in noise_priors
+                    else noise_priors[key]
+                )
+                source = "fixed prior" if prior.is_fixed else "prior max"
+                nu = float(prior.maximum)
+            else:
+                source = "fixed"
+                nu = float(fixed_nus[key])
+
+            if self.detector_dependent_noise:
+                detector_index = parameter_index // self.num_frequency_bands
+                band_index = parameter_index % self.num_frequency_bands
+                detector_name = self._detector_names[detector_index]
+                coordinate = detector_name
+            else:
+                band_index = parameter_index
+                detector_name = None
+                coordinate = "shared"
+            if self.num_frequency_bands > 1:
+                edges = self._band_edges(detector_name)
+                coordinate = (
+                    f"{coordinate} band {band_index + 1} "
+                    f"({edges[band_index]:g}-{edges[band_index + 1]:g} Hz)"
+                )
+
+            for dimension in dimensions_by_band[band_index]:
+                rows.append(
+                    (
+                        coordinate,
+                        int(dimension),
+                        nu,
+                        source,
+                        self._gaussian_limit_statistics(nu, int(dimension)),
+                    )
+                )
+
+        closest_row = min(
+            rows, key=lambda row: abs(row[4]["relative_variance_error"])
+        )
+        worst_row = max(rows, key=lambda row: abs(row[4]["relative_variance_error"]))
+        rows_to_print = [("closest available limit", closest_row)]
+        if worst_row is not closest_row:
+            rows_to_print.append(("worst available limit", worst_row))
+
+        print("\n* Student-t Gaussian-limit diagnostic (per complex frequency bin):")
+        for label, row in rows_to_print:
+            coordinate, dimension, nu, source, stats = row
+            print(
+                "  {} ({}, d={}): nu = {:.6g} ({}), variance scale = {:.6g} "
+                "({:+.3%}), std scale = {:.6g} ({:+.3%}), "
+                "logL_student-logL_gauss at q=d = {:.6g}.".format(
+                    label,
+                    coordinate,
+                    dimension,
+                    nu,
+                    source,
+                    stats["variance_scale"],
+                    stats["relative_variance_error"],
+                    stats["std_scale"],
+                    stats["relative_std_error"],
+                    stats["log_likelihood_ratio_at_typical_radius"],
+                )
+            )
+
     @property
     def meta_data(self):
         meta_data = super().meta_data
@@ -194,8 +356,11 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             likelihood_class=self.__class__,
             nu=self._fixed_nu.tolist(),
             infer_nu=self.infer_nu,
+            detector_dependent_noise=self.detector_dependent_noise,
             detector_dependent_nu=self.detector_dependent_nu,
+            joint=self.joint,
             num_frequency_bands=self.num_frequency_bands,
+            frequency_band_edges=self._frequency_band_edges_meta_data(),
             noise_evidence_method=self.noise_evidence_method,
         )
         return meta_data
@@ -211,6 +376,21 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             raise ValueError("num_frequency_bands must be a positive integer")
 
         return num_frequency_bands
+
+    @staticmethod
+    def _resolve_detector_dependent_noise(
+        detector_dependent_noise,
+        detector_dependent_nu,
+    ):
+        if detector_dependent_noise is None:
+            return bool(detector_dependent_nu)
+        detector_dependent_noise = bool(detector_dependent_noise)
+        if detector_dependent_nu not in (False, detector_dependent_noise):
+            raise ValueError(
+                "Received both detector_dependent_noise and detector_dependent_nu "
+                "with different values"
+            )
+        return detector_dependent_noise
 
     @staticmethod
     def _validate_noise_evidence_nlive(noise_evidence_nlive):
@@ -270,7 +450,7 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
 
         values = np.asarray(nu, dtype=float)
 
-        if not self.detector_dependent_nu:
+        if not self.detector_dependent_noise:
             if values.ndim == 0:
                 values = np.repeat(values[None], self.num_frequency_bands)
             elif values.ndim == 1 and len(values) == 1:
@@ -299,11 +479,11 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             if values.shape != (num_detectors, self.num_frequency_bands):
                 raise ValueError(
                     "nu must have shape (num_detectors, num_frequency_bands) when "
-                    "detector_dependent_nu=True"
+                    "detector_dependent_noise=True"
                 )
         else:
             raise ValueError(
-                "nu must be scalar, 1D, or 2D when detector_dependent_nu=True"
+                "nu must be scalar, 1D, or 2D when detector_dependent_noise=True"
             )
 
         return values.astype(float, copy=False)
@@ -337,7 +517,7 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
         if "nu" in parameters:
             return self._coerce_nu_array(parameters["nu"])
 
-        if not self.detector_dependent_nu:
+        if not self.detector_dependent_noise:
             if self.num_frequency_bands == 1:
                 return self._coerce_nu_array(parameters.get("nu", self._fixed_nu[0]))
 
@@ -365,22 +545,39 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
 
         if self.num_frequency_bands == 1:
             return f"nu_{detector_name}"
-        return f"nu_{detector_name}_{band_index + 1}"
+        suffix = self._band_suffixes(detector_name)[band_index]
+        return f"nu_{detector_name}_{suffix}"
 
-    def _get_frequency_band_masks(self, interferometer):
+    def _get_interferometer_frequency_band_masks(self, interferometer):
 
         frequencies = interferometer.frequency_array[interferometer.frequency_mask]
-        band_masks = []
-        for index, (lower, upper) in enumerate(
-            zip(self._frequency_band_edges[:-1], self._frequency_band_edges[1:])
-        ):
-            if index == self.num_frequency_bands - 1:
-                band_mask = (frequencies >= lower) & (frequencies <= upper)
-            else:
-                band_mask = (frequencies >= lower) & (frequencies < upper)
-            band_masks.append(band_mask)
+        return self._get_frequency_band_masks(frequencies, interferometer.name)
 
-        return band_masks
+    @staticmethod
+    def _map_frequencies_to_network_grid(network_frequencies, frequencies):
+
+        frequencies = np.asarray(frequencies, dtype=float)
+        if len(frequencies) == 0:
+            return np.array([], dtype=int)
+
+        indices = np.searchsorted(network_frequencies, frequencies)
+        if np.any(indices >= len(network_frequencies)):
+            return None
+
+        frequency_tolerance = 0.0
+        if len(network_frequencies) > 1:
+            frequency_tolerance = np.min(np.diff(network_frequencies)) * 1e-12
+        if not np.all(
+            np.isclose(
+                network_frequencies[indices],
+                frequencies,
+                rtol=0.0,
+                atol=frequency_tolerance,
+            )
+        ):
+            return None
+
+        return indices
 
     def _resolve_likelihood_parameters(self, parameters):
 
@@ -397,7 +594,7 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
 
     def _get_interferometer_nu_values(self, interferometer, nu_values):
 
-        if not self.detector_dependent_nu:
+        if not self.detector_dependent_noise:
             return nu_values
         return nu_values[self._detector_names.index(interferometer.name)]
 
@@ -426,7 +623,7 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             residual = interferometer.frequency_domain_strain[mask] - h_f[mask]
 
         abs2 = residual.real ** 2 + residual.imag ** 2
-        band_masks = self._get_frequency_band_masks(interferometer)
+        band_masks = self._get_interferometer_frequency_band_masks(interferometer)
 
         logl = 0.0
         for nu, band_mask in zip(nu_values, band_masks):
@@ -456,11 +653,162 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
 
         return float(logl)
 
+    @staticmethod
+    def _compute_joint_bin_log_terms(quadratic_forms, dimensions, nu):
+
+        quadratic_forms = np.asarray(quadratic_forms, dtype=float)
+        dimensions       = np.asarray(dimensions, dtype=int)
+        if quadratic_forms.shape != dimensions.shape:
+            return None
+        if len(quadratic_forms) == 0:
+            return np.array([], dtype=float)
+        if nu <= 0 or not np.isfinite(nu):
+            return None
+        if np.any(quadratic_forms < 0) or not np.all(np.isfinite(quadratic_forms)):
+            return None
+        if np.any(dimensions < 2) or np.any(dimensions % 2 != 0):
+            return None
+
+        log_terms = np.empty(len(quadratic_forms), dtype=float)
+        for dimension in np.unique(dimensions):
+            half_dimension = dimension // 2
+            log_gamma_ratio = np.sum(
+                np.log(0.5 * nu + np.arange(half_dimension))
+            )
+            constant = (
+                log_gamma_ratio
+                - half_dimension * np.log(nu * np.pi)
+            )
+            dimension_mask = dimensions == dimension
+            log_terms[dimension_mask] = (
+                constant
+                - 0.5
+                * (nu + dimension)
+                * np.log1p(quadratic_forms[dimension_mask] / nu)
+            )
+
+        return log_terms
+
+    def _get_network_frequency_bin_data(
+        self,
+        interferometers,
+        parameters=None,
+        waveform_polarizations=None,
+    ):
+
+        detector_frequency_data = []
+        active_frequencies = []
+        for interferometer in interferometers:
+            mask = interferometer.frequency_mask
+            frequencies = interferometer.frequency_array[mask]
+            if len(frequencies) == 0:
+                continue
+
+            scale2 = self._compute_scale2(
+                interferometer.power_spectral_density_array[mask]
+            )
+            if np.any(scale2 <= 0) or not np.all(np.isfinite(scale2)):
+                return None
+
+            if waveform_polarizations is None:
+                residual = interferometer.frequency_domain_strain[mask]
+            else:
+                h_f = interferometer.get_detector_response(
+                    waveform_polarizations, parameters
+                )
+                residual = interferometer.frequency_domain_strain[mask] - h_f[mask]
+
+            quadratic_contribution = (
+                residual.real ** 2 + residual.imag ** 2
+            ) / scale2
+            if not np.all(np.isfinite(quadratic_contribution)):
+                return None
+
+            detector_frequency_data.append(
+                (frequencies, quadratic_contribution, np.log(scale2))
+            )
+            active_frequencies.append(frequencies)
+
+        if len(active_frequencies) == 0:
+            empty_float = np.array([], dtype=float)
+            empty_int   = np.array([], dtype=int)
+            return empty_float, empty_float, empty_int, empty_float
+
+        network_frequencies = np.unique(np.concatenate(active_frequencies))
+        quadratic_forms     = np.zeros(len(network_frequencies), dtype=float)
+        log_scale2_terms    = np.zeros(len(network_frequencies), dtype=float)
+        active_counts       = np.zeros(len(network_frequencies), dtype=int)
+
+        for frequencies, quadratic_contribution, log_scale2 in detector_frequency_data:
+            indices = self._map_frequencies_to_network_grid(
+                network_frequencies, frequencies
+            )
+            if indices is None:
+                return None
+            quadratic_forms[indices]  += quadratic_contribution
+            log_scale2_terms[indices] += log_scale2
+            active_counts[indices]    += 1
+
+        active_mask = active_counts > 0
+        return (
+            network_frequencies[active_mask],
+            quadratic_forms[active_mask],
+            2 * active_counts[active_mask],
+            log_scale2_terms[active_mask],
+        )
+
+    def _compute_network_log_likelihood(
+        self,
+        nu_values,
+        parameters=None,
+        waveform_polarizations=None,
+        include_log_scale2=True,
+    ):
+
+        frequency_bin_data = self._get_network_frequency_bin_data(
+            interferometers=self.interferometers,
+            parameters=parameters,
+            waveform_polarizations=waveform_polarizations,
+        )
+        if frequency_bin_data is None:
+            return -np.inf
+
+        frequencies, quadratic_forms, dimensions, log_scale2_terms = (
+            frequency_bin_data
+        )
+        if len(frequencies) == 0:
+            return 0.0
+
+        band_masks = self._get_frequency_band_masks(frequencies)
+        logl = 0.0
+        for nu, band_mask in zip(nu_values, band_masks):
+            if not np.any(band_mask):
+                continue
+
+            band_log_terms = self._compute_joint_bin_log_terms(
+                quadratic_forms=quadratic_forms[band_mask],
+                dimensions=dimensions[band_mask],
+                nu=nu,
+            )
+            if band_log_terms is None or not np.all(np.isfinite(band_log_terms)):
+                return -np.inf
+            if include_log_scale2:
+                band_log_terms = band_log_terms - log_scale2_terms[band_mask]
+            logl += np.sum(band_log_terms)
+
+        return float(logl)
+
     def _noise_log_likelihood_from_parameters(self, parameters):
 
         nu_values = self._get_active_nu_values(parameters)
         if nu_values is None:
             return np.nan_to_num(-np.inf)
+
+        if self.joint:
+            logl = self._compute_network_log_likelihood(nu_values=nu_values)
+            if not np.isfinite(logl):
+                return np.nan_to_num(-np.inf)
+            return float(logl)
 
         logl = 0.0
         for ifo in self.interferometers:
@@ -476,6 +824,8 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
 
     def _get_default_nu_parameter_dict(self):
 
+        # With no sampled values supplied, _get_nu_values falls back to the nu
+        # fixed at initialisation.
         nu_values = self._get_nu_values(dict())
         return {
             key: float(value)
@@ -614,7 +964,7 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             )
         return float(logl_reference + np.log(integral))
 
-    def _noise_log_evidence_by_nested_sampling(self, noise_priors):
+    def _noise_log_evidence_by_nested_sampling(self, noise_priors, sampler=None):
         from ...core.sampler import run_sampler
 
         return run_sampler(
@@ -636,8 +986,9 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
             ),
             dlogz=self.dlogz_noise,
             print_progress=False,
-            check_point=False,
-            resume=False,
+            check_point=True,
+            resume=True,
+            exit_code=getattr(sampler, "exit_code", 130),
         )
 
     def log_likelihood(self, parameters):
@@ -651,6 +1002,16 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
         pols = self.waveform_generator.frequency_domain_strain(parameters)
         if pols is None:
             return np.nan_to_num(-np.inf)
+
+        if self.joint:
+            logl = self._compute_network_log_likelihood(
+                nu_values=nu_values,
+                parameters=parameters,
+                waveform_polarizations=pols,
+            )
+            if not np.isfinite(logl):
+                return np.nan_to_num(-np.inf)
+            return float(logl)
 
         logl = 0.0
         for ifo in self.interferometers:
@@ -689,7 +1050,9 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
                 "sampled noise parameters; falling back to nested sampling."
             )
 
-        noise_result = self._noise_log_evidence_by_nested_sampling(noise_priors)
+        noise_result = self._noise_log_evidence_by_nested_sampling(
+            noise_priors, sampler=sampler
+        )
         return float(noise_result.log_evidence)
 
     def log_likelihood_ratio(self, parameters):
@@ -702,6 +1065,21 @@ class StudentTGravitationalWaveTransient(GravitationalWaveTransient):
         pols = self.waveform_generator.frequency_domain_strain(parameters)
         if pols is None:
             return np.nan_to_num(-np.inf)
+
+        if self.joint:
+            signal_logl = self._compute_network_log_likelihood(
+                nu_values=nu_values,
+                parameters=parameters,
+                waveform_polarizations=pols,
+                include_log_scale2=False,
+            )
+            noise_logl = self._compute_network_log_likelihood(
+                nu_values=nu_values,
+                include_log_scale2=False,
+            )
+            if not np.isfinite(signal_logl) or not np.isfinite(noise_logl):
+                return np.nan_to_num(-np.inf)
+            return float(signal_logl - noise_logl)
 
         signal_logl = 0.0
         noise_logl = 0.0

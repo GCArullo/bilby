@@ -18,6 +18,14 @@ Unused waveform_kwargs: {waveform_kwargs}
 """
 
 
+def zero_waveform(frequency_array, **kwargs):
+    """Return identically zero plus/cross polarizations."""
+
+    del kwargs
+    zeros = np.zeros_like(frequency_array, dtype=complex)
+    return dict(plus=zeros, cross=zeros)
+
+
 _gwsignal_binary_black_hole_warned = False
 
 

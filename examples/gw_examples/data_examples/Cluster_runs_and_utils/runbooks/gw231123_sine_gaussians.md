@@ -78,13 +78,34 @@ python "$MONITOR" "$HOME/public_html/GW231123/t_Student/Runs"
 
 ## Real Runs
 
+### Fiducial NRSur7dq4 result
+
+For joint H1–L1 data, a shared CBC/SG sky position and the log-uniform SG
+amplitude prior, use the full three-chain merge from
+`Runs_new_priors/gaussian_sg_coherent_1_nlive5000_maxmcmc10000_all_samples_20260925`.
+The result is in `result/*_merge_result.hdf5` and contains 131,396 posterior
+samples. Its SHA-256 is `c6d0cf1087e14a7f0f83d23badfb52441aacb76889d5a31f864cc037849f72a1`.
+Use the original three `result/*_par?_result.hdf5` files for the maximum
+sampled log-likelihood ratio (227.55 across 686,525 nested samples).
+
+The fiducial run used `nlive=5000`, `maxmcmc=10000` and `naccept=60`.
+Its signal-versus-noise log Bayes factor is 183.981911. The matched CBC-only
+run, `Runs_new_priors/gaussian`, gives 180.655664, hence a log Bayes factor
+of 3.326246 (Bayes factor 27.83) for adding the SG. The original
+`gaussian_sg_coherent_1` run (2,500 live points) gives 19.47 against the same
+baseline. Use it for the resolution comparison. Both runs underrepresent the
+weak-SG tail, despite the small evidence scatter among the three fiducial chains.
+[Saved fiducial configuration](https://ldas-jobs.ligo.caltech.edu/~gregorio.carullo/GW231123/sine_gaussians/Runs_new_priors/gaussian_sg_coherent_1_nlive5000_maxmcmc10000_all_samples_20260925/GW231123_t_Student_gaussian_sg_coherent_1_nlive5000_maxmcmc10000_all_samples_20260925_config_complete.ini) · [Comparison of both resolutions and CBC only](https://ldas-jobs.ligo.caltech.edu/~gregorio.carullo/GW231123/sine_gaussians/Runs_new_priors/Comparison_pages/nrsur_cbc_coherent_1sg_nlive2500_nlive5000/home.html)
+
+### Submission examples
+
 GW231123 NRsur baseline:
 
 ```
 python "$REAL" --event GW231123 --likelihood gaussian --maxmcmc "$MAXMCMC"
 ```
 
-GW231123 NRsur + 1 SG (coherent):
+GW231123 NRSur7dq4 + 1 coherent SG, original 2,500-live-point comparison:
 
 ```
 python "$REAL" --event GW231123 --likelihood gaussian --num-sine-gaussians 1 --sine-gaussian-mode coherent --maxmcmc "$MAXMCMC"

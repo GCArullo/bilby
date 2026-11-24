@@ -4,6 +4,12 @@ Runs with non-default waveform approximants. The `--waveform-approximant` flag
 overrides the template value (NRSur7dq4) and appends the approximant name as a
 suffix to all labels, output directories, and ini/prior filenames.
 
+For comparisons with the joint NRSur7dq4 CBC + one coherent SG result, use
+the 5,000-live-point three-chain merge and its matched NRSur7dq4 CBC-only
+baseline. The log Bayes factor for adding one SG is 3.33. The full result
+path, sampler settings and 2,500-live-point comparison are in the
+[GW231123 SG runbook](gw231123_sine_gaussians.md#fiducial-nrsur7dq4-result).
+
 ```
 BASE_DIR="$(git rev-parse --show-toplevel)"
 REAL="$BASE_DIR/examples/gw_examples/data_examples/Cluster_runs_and_utils/submit_runs_real_data.py"

@@ -61,6 +61,8 @@ def prepare(base, event, setup):
     f = rfftfreq(n_parent, 1/fs)
     folder = base / 'prepared' / event / setup['name']
     folder.mkdir(parents=True,exist_ok=True)
+    validation=folder/'validation.json'
+    validation.unlink(missing_ok=True)
     report = {}
     with np.load(source/setup.get('psd_file','psds.npz')) as psds:
         for det in setup['detectors']:
@@ -115,14 +117,16 @@ def prepare(base, event, setup):
                          t0=t0, i=i,j=j,fs=fs,band=[flow,fhigh],center=center)
                 os.replace(tmp,out)
                 report[f'{window}_{det}']=dict(start_index=int(i),stop_index=int(j),source_epoch=t0,
-                       duration_s=(j-i)/fs,first_differences=n,condition_upper_bound=float(bound),inverse_relative_residual=float(err),
+                       duration_s=(j-i)/fs,first_differences=int(n),condition_upper_bound=float(bound),inverse_relative_residual=float(err),
                        patched_in_band=int(np.sum(patch&band)),outside_band=int(np.sum(~band)),
                        psd_ceiling=float(ceiling), raw_noise_quadratic_per_sample=dnorm/n)
             for tags in plan['designs'].values():
                 for a,b in zip(tags,tags[1:]):
                     if report[f'{a}_{det}']['stop_index']!=report[f'{b}_{det}']['start_index']:
                         raise ValueError(f'{det}: sample gap or overlap')
-    (folder/'validation.json').write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
+    tmp=validation.with_suffix('.tmp')
+    tmp.write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
+    os.replace(tmp,validation)
 
 
 if __name__=='__main__':

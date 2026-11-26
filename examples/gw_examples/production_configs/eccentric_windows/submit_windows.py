@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -35,12 +37,20 @@ def cli_path(path):
     return path
 
 
-def ready(base, event, model, window, config, raw_cfg, stage):
+def scientific_digest(scripts, model):
+    adapter = 'pyefpe_windows.py' if model == 'pyEFPE' else 'waveforms.py'
+    names = ('prepare_windows.py', 'sample_window.py', 'windows.json', adapter)
+    return digest(b'\n'.join(name.encode() + b':' + digest((scripts / name).read_bytes()).encode()
+                             for name in names))
+
+
+def ready(base, event, model, window, config, raw_cfg, scripts):
     folder = base / 'prepared' / event / config['name']
     raw_valid = (folder / 'validation.json').read_bytes()
     validation = json.loads(raw_valid)
     result = json.loads((base / 'preflight' / event / model / (window + '.json')).read_bytes())
-    signatures = dict(sha256_config=digest(raw_cfg), sha256_validation=digest(raw_valid))
+    signatures = dict(sha256_config=digest(raw_cfg), sha256_validation=digest(raw_valid),
+                      sha256_code=scientific_digest(scripts, model))
     if result.get('passed') is not True or not all(result.get(k) == v for k, v in signatures.items()):
         raise ValueError(f'Preflight failed or stale: {event}/{model}/{window}')
     for det in config['detectors']:
@@ -50,7 +60,7 @@ def ready(base, event, model, window, config, raw_cfg, stage):
     return signatures
 
 
-def gather(base, plan, scopes, levels, ready_only, code_hash):
+def gather(base, plan, scopes, levels, ready_only, scripts):
     jobs = {}
     scopes = [tuple(value.split('/')) for value in scopes]
     seen = set()
@@ -95,7 +105,7 @@ def gather(base, plan, scopes, levels, ready_only, code_hash):
                     continue
                 seen.update(matches)
                 try:
-                    sig = ready(base, *trial, cfg, raw_cfg, stage)
+                    sig = ready(base, *trial, cfg, raw_cfg, scripts)
                 except (FileNotFoundError, ValueError) as exc:
                     if not ready_only:
                         raise
@@ -103,7 +113,8 @@ def gather(base, plan, scopes, levels, ready_only, code_hash):
                     continue
                 for level in levels:
                     key = '/'.join((*trial,level))
-                    jobs[key] = dict(**sig, code_hash=code_hash, chains=npar, cpus=ncpu,
+                    jobs[key] = dict(**sig, sha256_merge=digest((scripts / 'merge_windows.py').read_bytes()),
+                                     chains=npar, cpus=ncpu,
                                      nlive=cfg['sampler']['nlive']//(2 if level=='half' else 1),
                                      maxmcmc=cfg['sampler']['maxmcmc'])
     if set(scopes) - seen:
@@ -111,9 +122,36 @@ def gather(base, plan, scopes, levels, ready_only, code_hash):
     return jobs
 
 
-def write_dag(folder, jobs, base, scripts, python, nmem):
+def snapshot_sources(folder, source, jobs):
+    snapshot = folder / 'source'
+    if not snapshot.exists():
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            staged = Path(temp) / 'source'
+            staged.mkdir()
+            inputs = sorted(source.glob('*.py')) + [source / 'windows.json']
+            for path in inputs:
+                shutil.copy2(path, staged / path.name)
+            checks = {p.name: digest(p.read_bytes()) for p in staged.iterdir()}
+            atomic_json(staged / 'sha256.json', checks)
+            for p in staged.iterdir():
+                p.chmod(0o444)
+            staged.rename(snapshot)
+    expected = json.loads((snapshot / 'sha256.json').read_bytes())
+    actual = {p.name: digest(p.read_bytes()) for p in snapshot.iterdir() if p.is_file() and p.name != 'sha256.json'}
+    if actual != expected:
+        raise ValueError(f'Snapshot integrity check failed: {snapshot}')
+    for key, job in jobs.items():
+        model = key.split('/')[1]
+        if (scientific_digest(snapshot, model) != job['sha256_code']
+                or actual['merge_windows.py'] != job['sha256_merge']):
+            raise ValueError(f'Frozen code differs from preflight: {key}')
+    return snapshot
+
+
+def write_dag(folder, jobs, base, source, python, nmem):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'logs').mkdir(exist_ok=True)
+    scripts = snapshot_sources(folder, source, jobs)
     common = f'''universe = vanilla
 executable = {python}
 initialdir = {base}
@@ -170,15 +208,12 @@ def main():
     python = base / 'venv/bin/python'
     if a.memory_mb <= 0 or not python.is_file():
         p.error('Need positive memory and a staged BASE/venv/bin/python')
-    names = ('sample_window.py', 'prepare_windows.py', 'windows.json', 'merge_windows.py')
-    files = sorted(set(scripts.glob('*.py')) | {scripts / n for n in names})
-    code_hash = digest(b'\n'.join(path.name.encode() + b':' + digest(path.read_bytes()).encode() for path in files if path.name != 'submit_windows.py'))
     plan = json.loads((scripts / 'windows.json').read_bytes())
     root = base / 'submit'
     root.mkdir(exist_ok=True)
     with (root / 'dispatch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        jobs = gather(base, plan, a.scope, a.level or ('full','half'), a.ready_only, code_hash)
+        jobs = gather(base, plan, a.scope, a.level or ('full','half'), a.ready_only, scripts)
         ledger_path = root / 'dispatch.json'
         ledger = json.loads(ledger_path.read_bytes()) if ledger_path.exists() else {}
         selected = {}

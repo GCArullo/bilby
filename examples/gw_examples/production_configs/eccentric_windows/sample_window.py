@@ -109,11 +109,17 @@ class WindowLikelihood(bilby.Likelihood):
             delay=ifo.time_delay_from_geocenter(ra,dec,tc)
             dt=(tc-t0)+delay-(idx+self.peak_index-remainder)/self.fs
             fp=ifo.antenna_response(ra,dec,tc,psi,'plus');fc=ifo.antenna_response(ra,dec,tc,psi,'cross')
-            hfreq=np.zeros_like(hpf)
-            f=self.freq[active]
-            hfreq[active]=(fp*hpf[active]+fc*hcf[active])*np.exp((-2j*np.pi*dt)*f)
+            # The window covariance implements the science band. A brick-wall
+            # template filter here would mix signal across the window boundaries.
+            hfreq=(fp*hpf+fc*hcf)*np.exp((-2j*np.pi*dt)*self.freq)
             if cal is not None:
-                hfreq[active]*=cal.get_calibration_factor(f,**p)
+                # The calibration spline is published only inside its band.
+                # Extend its endpoint values continuously into the suppressed band.
+                f=self.freq[active]
+                curve=cal.get_calibration_factor(f,**p)
+                hfreq[active]*=curve
+                hfreq[self.freq<f[0]]*=curve[0]
+                hfreq[self.freq>f[-1]]*=curve[-1]
             h=np.diff(irfft(hfreq,n=self.n)[sl])
             dh+=h@wd
             hh+=h@inv.matvec(h)
@@ -191,6 +197,8 @@ def main():
         if not np.isfinite(second) or abs(second-value)<1e-10:
             raise ValueError(f'Local eccentricity has no measurable effect in preflight: {second}, {value}')
         from hashlib import sha256
+        from submit_windows import scientific_digest
+        report['sha256_code']=scientific_digest(HERE,v.model)
         report.update(passed=True,perturbed_log_ratio=second,
             sha256_config=sha256((source/f'{name}_run.json').read_bytes()).hexdigest(),
             sha256_validation=sha256((v.base/'prepared'/v.event/name/'validation.json').read_bytes()).hexdigest())

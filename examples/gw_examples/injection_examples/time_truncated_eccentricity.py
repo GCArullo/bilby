@@ -291,11 +291,23 @@ def plot_posteriors(t, e, summaries, out):
     fig, (time_ax, local_ax, common_ax) = plt.subplots(
         1,
         3,
-        figsize=(11.7, 3.7),
+        figsize=(13.3, 3.8),
         gridspec_kw={"width_ratios": [1.25, 1, 1]},
         layout="constrained",
     )
     colors = ["#186884", "#b56320", "#6c478c"]
+    midpoint_hz = [summary["true_frequency"] for summary in summaries]
+    padding = 0.15 * (max(midpoint_hz) - min(midpoint_hz))
+    local_hz_ax, common_hz_ax = local_ax.twinx(), common_ax.twinx()
+    for hz_ax in (local_hz_ax, common_hz_ax):
+        hz_ax.set_ylim(min(midpoint_hz) - padding, max(midpoint_hz) + padding)
+        hz_ax.set_yticks(midpoint_hz, labels=[f"{f:.1f}" for f in midpoint_hz])
+        hz_ax.set_ylabel("Window midpoint frequency (Hz)")
+        hz_ax.spines[["left", "top", "bottom"]].set_visible(False)
+        for tick, color in zip(hz_ax.yaxis.get_major_ticks(), colors):
+            tick.tick2line.set_color(color)
+            tick.tick2line.set_markeredgecolor(color)
+            tick.label2.set_color(color)
     time_ax.plot(t, e, color="0.25", lw=1.5, label="Injected orbit")
     time_ax.set(
         title="Three disjoint windows",
@@ -316,16 +328,21 @@ def plot_posteriors(t, e, summaries, out):
                 color=color,
                 capsize=4,
             )
-            label = f"{summary['true_frequency']:.1f} Hz"
             with np.load(out / f"window_{i + 1}.npz") as local:
                 density = gaussian_kde(
                     local["samples"][:, 0], weights=local["weights"]
                 )(grid)
-            local_ax.plot(grid, density, color=color, lw=2, label=label)
+            local_ax.plot(grid, density, color=color, lw=2)
             density20 = gaussian_kde(
                 joint["eccentricity_at_20_hz"][i], weights=joint["weights"]
             )(grid)
             common_ax.plot(grid, density20, color=color, lw=2)
+            for hz_ax, pdf in ((local_hz_ax, density), (common_hz_ax, density20)):
+                hz_ax.plot(
+                    grid[np.argmax(pdf)], midpoint_hz[i], "o", ms=6,
+                    markerfacecolor="white", markeredgecolor=color, markeredgewidth=1.5,
+                )
+    local_ax.margins(y=0.16)
     local_ax.set(
         title="At each midpoint",
         xlabel="Local eccentricity",
@@ -341,8 +358,12 @@ def plot_posteriors(t, e, summaries, out):
         ylim=(0, None),
     )
     for ax in (time_ax, local_ax, common_ax):
-        ax.legend(frameon=False, fontsize=8.5)
         ax.spines[["top", "right"]].set_visible(False)
+    time_ax.legend(frameon=False, fontsize=8.5)
+    common_ax.legend(frameon=False, fontsize=8.5)
+    local_hz_ax.plot([], [], "o", ms=5.5, mfc="white", mec="0.3",
+                     label="Mode at midpoint frequency")
+    local_hz_ax.legend(loc="upper right", frameon=False, fontsize=8.5)
     fig.savefig(out / "eccentricity_recovery.png", dpi=180)
     fig.savefig(out / "eccentricity_recovery.pdf")
     plt.close(fig)

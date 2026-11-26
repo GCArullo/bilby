@@ -22,6 +22,7 @@ STYLE = {
 }
 EARLY, LATE = "#dfedf9", "#ffead5"
 BORDER, INK = "#5e6168", "#1b2a36"
+HZ_COLOR = "#536575"
 mpl.rcParams.update({"font.size": 9, "text.color": INK, "axes.labelcolor": INK,
                      "xtick.color": INK, "ytick.color": INK, "pdf.fonttype": 42,
                      "axes.spines.right": False, "axes.spines.top": False})
@@ -102,6 +103,16 @@ def time_ticks(span):
     return [-v for v in candidates if v < span*1.018] + [0]
 
 
+def hertz_axis(ax):
+    right = ax.twinx()
+    right.spines[["top", "left", "bottom"]].set_visible(False)
+    right.spines["right"].set_visible(True)
+    right.spines["right"].set_color(HZ_COLOR)
+    right.tick_params(axis="y", colors=HZ_COLOR, labelsize=8, length=3, pad=2)
+    right.grid(False)
+    return right
+
+
 def draw_panel(ax, data, frequency, shortlisted):
     name, series, design = data
     start = min(t[0] for t,_,_ in series.values())
@@ -135,7 +146,8 @@ def draw_panel(ax, data, frequency, shortlisted):
         ax.axvline(cut, color=BORDER, lw=1.05, zorder=1)
         ct, cf = design["cut_s"][0], design["cut_hz"][0]
         label = f"split {ticktext(float(f'{ct:.3g}'))} s  /  {cf:.0f} Hz"
-        ax.text(.98,.94,label, transform=ax.transAxes,ha="right",va="top",fontsize=8.6)
+        ax.text(.98 if frequency else .025,.94,label,transform=ax.transAxes,
+                ha="right" if frequency else "left",va="top",fontsize=8.6)
         first, last = design["windows"]
         left, right = first["start_s"], last["end_s"]
         bar = ax.inset_axes([0,-.40,1,.105])
@@ -148,7 +160,8 @@ def draw_panel(ax, data, frequency, shortlisted):
             bar.text(xpos,-.22,txt,transform=bar.transAxes,ha=align,va="top",fontsize=8)
         bar.text(.5,-.22,"Full strain frame",transform=bar.transAxes,ha="center",va="top",fontsize=8)
     elif shortlisted:
-        ax.text(.98,.94,"No qualifying two-window split",transform=ax.transAxes,ha="right",va="top",fontsize=8.6)
+        ax.text(.98 if frequency else .025,.94,"No qualifying two-window split",
+                transform=ax.transAxes,ha="right" if frequency else "left",va="top",fontsize=8.6)
     for kind in ("rift","peters","v5proxy","native"):
         if kind in series:
             t,f,e=series[kind]
@@ -159,26 +172,47 @@ def draw_panel(ax, data, frequency, shortlisted):
         for w in design["windows"]:
             ax.plot(w["ref_freq" if frequency else "ref_time_s"], w["e"], "o",
                     ms=5.1,mec=STYLE["v5proxy"][0],mfc="white",mew=1.35,zorder=5)
+    if not frequency:
+        right = hertz_axis(ax)
+        right.set_yscale("log")
+        fmin = min(hz.min() for _, hz, _ in series.values())
+        fmax = max(hz.max() for _, hz, _ in series.values())
+        lower, upper = fmin / 1.05, fmax * 1.06
+        right.set_ylim(lower, upper)
+        ticks = [v for v in (10, 20, 50, 100, 200, 500, 1000) if lower <= v <= upper]
+        if len(ticks) < 3:
+            levels = mpl.ticker.MaxNLocator(nbins=4).tick_values(fmin, fmax)
+            ticks = [v for v in levels if lower <= v <= upper]
+        right.set_yticks(ticks, [f"{v:g}" for v in ticks])
+        right.yaxis.set_minor_locator(mpl.ticker.NullLocator())
+        for kind, (time, hz, _) in series.items():
+            right.plot(time, hz, color=HZ_COLOR, ls=STYLE[kind][1], lw=1.25,
+                       solid_capstyle="round", dash_capstyle="round")
+        if design:
+            right.plot(design["cut_s"], design["cut_hz"], "s", color=HZ_COLOR, ms=3.5)
 
 
 def sheet(events, all_data, frequency, shortlisted):
     nrows = (len(events)+2)//3
     fig, axes = plt.subplots(nrows,3,figsize=(12.6,7.05 if shortlisted else 12.9),squeeze=False)
-    fig.subplots_adjust(left=.065,right=.984,top=.755 if shortlisted else .863,
+    fig.subplots_adjust(left=.065,right=.984 if frequency else .941,top=.755 if shortlisted else .863,
                         bottom=.205 if shortlisted else .095,
-                        hspace=1.05 if shortlisted else .65,wspace=.22)
-    title = "Orbital eccentricity versus " + ("frequency" if frequency else "time")
+                        hspace=1.05 if shortlisted else .65,wspace=.22 if frequency else .37)
+    title = "Orbital eccentricity versus frequency" if frequency else "Orbital eccentricity and frequency versus time"
     fig.text(.065,.968,title,fontsize=23,va="top",weight="bold")
     description = ("Proposed two-window analyses and the GW200208 comparison" if shortlisted else
                    "Remaining candidates and historical controls")
     fig.text(.065,.905 if shortlisted else .933,description,fontsize=12.5)
     handles = [Line2D([],[],color=c,ls=ls,lw=2,label=lab) for c,ls,lab in STYLE.values()]
+    if not frequency:
+        handles.append(Line2D([],[],color=HZ_COLOR,lw=1.3,label="Frequency (right axis)"))
     fig.legend(handles=handles,loc="upper left",bbox_to_anchor=(.059,.879 if shortlisted else .918),
-               ncol=4,frameon=False,handlelength=2.6,columnspacing=1.5,fontsize=9)
+               ncol=len(handles),frameon=False,handlelength=2.6 if frequency else 2.4,
+               columnspacing=1.5 if frequency else 1.1,fontsize=9)
     if shortlisted:
         extra = [Patch(facecolor=EARLY,edgecolor="#96b3ce",label="Early window"),
                  Patch(facecolor=LATE,edgecolor="#ceac89",label="Late window"),
-                 Line2D([],[],color=BORDER,lw=1.1,label="Window boundary"),
+                 Line2D([],[],color=BORDER,lw=1.1,marker=None if frequency else "s",ms=3.5,label="Window boundary"),
                  Line2D([],[],marker="o",mec=STYLE["v5proxy"][0],mfc="white",ls="",label="Local eccentricity reference")]
         fig.legend(handles=extra,loc="upper left",bbox_to_anchor=(.059,.83),ncol=4,
                    frameon=False,columnspacing=1.6,fontsize=9)
@@ -187,6 +221,9 @@ def sheet(events, all_data, frequency, shortlisted):
     for ax in axes.flat[len(events):]:
         ax.remove()
     fig.text(.017,.50,"Model orbital eccentricity",rotation=90,va="center",fontsize=11)
+    if not frequency:
+        fig.text(.988,.50,"Orbit-averaged quadrupole frequency (Hz)",rotation=-90,
+                 ha="center",va="center",fontsize=10.5,color=HZ_COLOR)
     bottom = .077 if shortlisted else .054
     fig.text(.52,bottom,"Orbit-averaged quadrupole frequency (Hz)" if frequency else
              "Time relative to each model endpoint (s)",ha="center",fontsize=12,weight="semibold")
@@ -194,9 +231,10 @@ def sheet(events, all_data, frequency, shortlisted):
         note = ("Shading shows the design frequency of each fixed time cut. The bars give the full time windows."
                 if shortlisted else "Each curve follows time order. Some high-eccentricity EOB tracks revisit the same frequency.")
     else:
-        note = "Time is linear near zero and compressed further from the endpoint."
+        note = ("Grey frequency curves match each eccentricity curve’s line style. Right axes are logarithmic. "
+                "Time is compressed away from zero.")
         if shortlisted:
-            note += " The full-frame bars use a linear time scale."
+            note += " Full-frame bars are linear."
     foot = ("Zero is the EOB amplitude peak, the pyEFPE inspiral endpoint or the Peters ISCO. "
             "Band entry is 20 Hz, except 11 Hz for GW190521.")
     fig.text(.065,.045 if shortlisted else .031,note,fontsize=8.9)

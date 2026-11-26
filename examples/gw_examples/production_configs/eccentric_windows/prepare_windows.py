@@ -76,7 +76,11 @@ def prepare(base, event, setup):
             valid=band & np.isfinite(s) & (s>0) & (s<1e-25)
             if not valid.any():
                 raise ValueError(f'{det}: no physical PSD bins')
-            ceiling=min(1e5*np.median(s[valid]),1e7*np.min(s[valid]))
+            # In-window first differences cancel a constant strain offset. Their
+            # transfer function is applied explicitly to both waveform and PSD.
+            # The finite stopband level is chosen in these better-scaled coordinates.
+            s *= (2*np.sin(np.pi*f/fs))**2
+            ceiling=1e7*np.min(s[valid])
             patch=~valid | (s>ceiling)
             s[patch]=ceiling
             # The parent covariance is circulant. Its smallest/largest spectral
@@ -91,7 +95,7 @@ def prepare(base, event, setup):
                 i,j=np.ceil(anchor+fs*np.array(w['bounds'])).astype(int)
                 if not (0<=i<j<=len(data) and j-i<=n_parent):
                     raise ValueError(f'{det}: incomplete real strain for {window}')
-                n=j-i
+                n=j-i-1
                 ac=parent_acf[:n]
                 x=fft_inverse_generator(ac,spectrum)
                 inverse=GS.from_acf_and_generator(ac,x)
@@ -100,7 +104,7 @@ def prepare(base, event, setup):
                 err=np.linalg.norm(matmul_toeplitz(ac,v)-check)/np.linalg.norm(check)
                 if x[0]<=0 or np.dot(check,v)<=0 or not np.isfinite(err) or err>2e-5:
                     raise ValueError(f'{det}/{window}: invalid inverse, residual {err}')
-                y=data[i:j]/STRAIN_UNIT
+                y=np.diff(data[i:j])/STRAIN_UNIT
                 wi=inverse.matvec(y)
                 dnorm=float(y@wi)
                 if not np.isfinite(dnorm) or dnorm<=0:
@@ -111,7 +115,7 @@ def prepare(base, event, setup):
                          t0=t0, i=i,j=j,fs=fs,band=[flow,fhigh],center=center)
                 os.replace(tmp,out)
                 report[f'{window}_{det}']=dict(start_index=int(i),stop_index=int(j),source_epoch=t0,
-                       duration_s=n/fs,condition_upper_bound=float(bound),inverse_relative_residual=float(err),
+                       duration_s=(j-i)/fs,first_differences=n,condition_upper_bound=float(bound),inverse_relative_residual=float(err),
                        patched_in_band=int(np.sum(patch&band)),outside_band=int(np.sum(~band)),
                        psd_ceiling=float(ceiling), raw_noise_quadratic_per_sample=dnorm/n)
             for tags in plan['designs'].values():

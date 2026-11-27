@@ -9,6 +9,7 @@ from copy import deepcopy
 import numpy as np
 from pandas import DataFrame
 
+from ..eccentricity import evaluate_likelihood
 from ..prior import Constraint, DeltaFunction, Prior, PriorDict
 from ..result import Result, read_in_result
 from ..utils import (
@@ -534,10 +535,7 @@ class Sampler(object):
 
         params = deepcopy(self.parameters)
         params.update({key: t for key, t in zip(self._search_parameter_keys, theta)})
-        if self.use_ratio:
-            return self.likelihood.log_likelihood_ratio(params)
-        else:
-            return self.likelihood.log_likelihood(params)
+        return evaluate_likelihood(self.likelihood, params, self.use_ratio)
 
     def get_random_draw_from_prior(self):
         """Get a random draw from the prior distribution
@@ -1147,10 +1145,7 @@ class LikePriorEvaluator:
         parameters.update({key: v for key, v in zip(search_parameter_keys, v_array)})
         if priors.evaluate_constraints(parameters) == 0:
             return np.nan_to_num(-np.inf)
-        elif sampling_convenience_dump.use_ratio:
-            return likelihood.log_likelihood_ratio(parameters)
-        else:
-            return likelihood.log_likelihood(parameters)
+        return evaluate_likelihood(likelihood, parameters, sampling_convenience_dump.use_ratio)
 
     def logp(self, v_array):
         priors = sampling_convenience_dump.priors

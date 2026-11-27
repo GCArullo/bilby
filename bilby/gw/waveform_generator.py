@@ -2,6 +2,7 @@ import array_api_compat as aac
 import numpy as np
 
 from ..core import utils
+from ..core.eccentricity import classify_waveform_error, current_waveform_failure, note_waveform_failure
 from ..core.series import CoupledTimeAndFrequencySeries
 from ..core.utils import PropertyAccessor
 from ..core.utils import logger
@@ -203,6 +204,8 @@ class WaveformGenerator(object):
             and self._cache['model'] == model
             and self._cache['transformed_model'] == transformed_model
         ):
+            if self._cache['waveform'] is None:
+                note_waveform_failure(self._cache.get('failure_category', 'waveform'))
             return self._cache['waveform']
         else:
             self._cache['parameters'] = parameters.copy()
@@ -221,6 +224,9 @@ class WaveformGenerator(object):
             )
         else:
             raise RuntimeError("No source model given")
+        if model_strain is None:
+            note_waveform_failure("waveform")
+            self._cache["failure_category"] = current_waveform_failure()
         self._cache['waveform'] = model_strain
         return model_strain
 
@@ -661,6 +667,7 @@ def _try_waveform_call(func, parameters, generator, catch_waveform_errors):
         else:
             EDOM = "Input domain error" in e.args[0]
             if EDOM:
+                note_waveform_failure(classify_waveform_error(e))
                 logger.warning(
                     f"Evaluating the waveform failed with error: {e}\nThe parameters "
                     f"were {parameters}\nLikelihood will be set to -inf."

@@ -1,7 +1,9 @@
 import datetime
 import inspect
 import sys
+from pathlib import Path
 
+from ..eccentricity import EccentricityDiagnostics, is_eccentric_run
 from ..prior import DeltaFunction, PriorDict
 from ..utils import (
     command_line_args,
@@ -371,9 +373,18 @@ def run_sampler(
             f"sampler: {get_implemented_samplers()}."
         )
 
+    eccentric = is_eccentric_run(priors)
     if sampler.cached_result:
         logger.warning("Using cached result")
         result = sampler.cached_result
+        previous = result.meta_data.get("eccentricity_failures", {})
+        if eccentric and "pending_run" in previous:
+            audit = EccentricityDiagnostics(Path(outdir) / (label + "_eccentric_calls") / previous["pending_run"])
+            result.meta_data["eccentricity_failures"] = audit.finish(outdir, label)
+        elif eccentric and "eccentricity_failures" not in result.meta_data:
+            logger.warning("Eccentric waveform failure counts unavailable for this cached result.")
+            result.meta_data["eccentricity_failures"] = dict(coverage="unavailable for cached result",
+                                                            calls=None, initialization_failures=None)
         result = apply_conversion_function(
             result=result,
             likelihood=likelihood,
@@ -386,6 +397,11 @@ def run_sampler(
             likelihood=likelihood,
             priors=priors,
         )
+        if eccentric:
+            resume = getattr(sampler, "resume", kwargs.get("resume", True))
+            audit = EccentricityDiagnostics.begin(outdir, label, resume,
+                                                  getattr(sampler, "resume_file", None))
+            likelihood._eccentric_diagnostics = audit
         # Run the sampler
         with bilby_pool(
             likelihood,
@@ -403,6 +419,10 @@ def run_sampler(
             else:
                 result = sampler.run_sampler()
             end_time = datetime.datetime.now()
+            if eccentric:
+                del likelihood._eccentric_diagnostics
+                # An initial result remains recoverable if plotting/postprocessing is interrupted.
+                result.meta_data["eccentricity_failures"] = dict(pending_run=audit.directory.name)
             result = finalize_result(
                 result=result,
                 likelihood=likelihood,
@@ -435,6 +455,8 @@ def run_sampler(
                 npool=npool,
                 pool=_pool,
             )
+        if eccentric:
+            result.meta_data["eccentricity_failures"] = audit.finish(outdir, label)
 
     if save:
         # The overwrite here ensures we overwrite the initially stored data

@@ -10,6 +10,7 @@ import pandas as pd
 from scipy.integrate import trapezoid
 from scipy.optimize import differential_evolution
 
+from ..core.eccentricity import evaluate_likelihood
 from ..core.result import rejection_sample
 from ..core.sampler.base_sampler import (
     MCMCSampler,
@@ -1239,10 +1240,7 @@ class BilbyMCMCSampler(object):
         params = deepcopy(sampling_convenience_dump.parameters)
         params.update(sample.sample_dict)
 
-        if self.use_ratio:
-            return sampling_convenience_dump.likelihood.log_likelihood_ratio(params)
-        else:
-            return sampling_convenience_dump.likelihood.log_likelihood(params)
+        return evaluate_likelihood(sampling_convenience_dump.likelihood, params, self.use_ratio)
 
     def log_prior(self, sample):
         return sampling_convenience_dump.priors.ln_prob(
@@ -1399,7 +1397,7 @@ def get_initial_maximimum_posterior_sample(beta):
         parameters = deepcopy(sampling_convenience_dump.parameters)
         parameters.update(sample)
 
-        return -beta * likelihood.log_likelihood(parameters) - ln_prior
+        return -beta * evaluate_likelihood(likelihood, parameters, False) - ln_prior
 
     res = differential_evolution(neg_log_post, bounds, popsize=100, init="sobol")
     if res.success:

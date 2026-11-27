@@ -2,6 +2,7 @@ import numpy as np
 
 from ..compat.utils import array_module
 from ..core import utils
+from ..core.eccentricity import classify_waveform_error, note_waveform_failure
 from ..core.utils import logger
 from .conversion import bilby_to_lalsimulation_spins
 from .utils import (lalsim_GetApproximantFromString,
@@ -809,6 +810,7 @@ def _base_lal_cbc_fd_waveform(
         else:
             EDOM = (e.args[0] == 'Internal function call failed: Input domain error')
             if EDOM:
+                note_waveform_failure(classify_waveform_error(e))
                 failed_parameters = dict(mass_1=mass_1, mass_2=mass_2,
                                          spin_1=(spin_1x, spin_1y, spin_1z),
                                          spin_2=(spin_2x, spin_2y, spin_2z),
@@ -991,6 +993,7 @@ def _base_gwsignal_cbc_fd_waveform(
                 0
             ]
             if EDOM:
+                note_waveform_failure(classify_waveform_error(e))
                 failed_parameters = dict(mass_1=mass_1, mass_2=mass_2,
                                          spin_1=(spin_1x, spin_1y, spin_1z),
                                          spin_2=(spin_2x, spin_2y, spin_2z),
@@ -1477,6 +1480,7 @@ def _base_waveform_frequency_sequence(
         else:
             EDOM = (e.args[0] == 'Internal function call failed: Input domain error')
             if EDOM:
+                note_waveform_failure(classify_waveform_error(e))
                 failed_parameters = dict(mass_1=mass_1, mass_2=mass_2,
                                          spin_1=(spin_1x, spin_1y, spin_1z),
                                          spin_2=(spin_2x, spin_2y, spin_2z),

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from scipy.special import logsumexp
 
+from bilby.core.eccentricity import write_report
 from bilby.core.result import ResultList, read_in_result
 from bilby.core.utils import random
 
@@ -59,6 +60,25 @@ def merge(base, event, model, window, level, count):
     combined.meta_data = dict(combined.meta_data or {}, independent_chain_merge=dict(
         source_files=paths, evidence_weights=weights.tolist(), input_rows=sizes.tolist(),
         retained_rows=counts.tolist(), seed=seed))
+    diagnostic_counts = []
+    for res, path in zip(results, paths):
+        audit = (res.meta_data or {}).get('eccentricity_failures', {})
+        if audit.get('calls') is None:
+            continue
+        with np.load(Path(path).parent / audit['histogram'], allow_pickle=False) as f:
+            chain_counts = f['counts']
+        if int(chain_counts.sum()) != audit['calls'] or int(chain_counts[1].sum()) != audit['initialization_failures']:
+            raise ValueError(f'Eccentric failure counts disagree for {res.label}')
+        diagnostic_counts.append(chain_counts)
+    if diagnostic_counts:
+        coverage = f'{len(diagnostic_counts)} of {count} chains instrumented'
+        if any('partial' in (res.meta_data or {}).get('eccentricity_failures', {}).get('coverage', '')
+               for res in results):
+            coverage += '; includes partially instrumented chains'
+        combined.meta_data['eccentricity_failures'] = write_report(folder, label, np.sum(diagnostic_counts, axis=0), coverage)
+    else:
+        combined.meta_data['eccentricity_failures'] = dict(coverage='unavailable for legacy chains',
+                                                           calls=None, initialization_failures=None)
     temp = folder / (label + '_partial.hdf5')
     combined.save_to_file(filename=str(temp), overwrite=True)
     check = read_in_result(filename=str(temp))
@@ -67,7 +87,8 @@ def merge(base, event, model, window, level, count):
     target = folder / (label + '_result.hdf5')
     os.replace(temp, target)
     print(json.dumps(dict(result=str(target), sources=count, log_evidence=evidence,
-                          posterior_rows=int(counts.sum()))))
+                          posterior_rows=int(len(combined.posterior)),
+                          eccentricity_failures=combined.meta_data['eccentricity_failures'])))
 
 
 if __name__ == '__main__':

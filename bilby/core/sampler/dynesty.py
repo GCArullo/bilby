@@ -9,6 +9,7 @@ from copy import deepcopy
 import numpy as np
 from pandas import DataFrame
 
+from ..eccentricity import evaluate_likelihood
 from ..result import rejection_sample
 from ..utils import (
     check_directory_exists_and_if_not_mkdir,
@@ -37,10 +38,7 @@ def _log_likelihood_wrapper(theta):
     params.update(sampling_params)
     if not sampling_convenience_dump.priors.evaluate_constraints(sampling_params):
         return np.nan_to_num(-np.inf)
-    elif sampling_convenience_dump.use_ratio:
-        return sampling_convenience_dump.likelihood.log_likelihood_ratio(params)
-    else:
-        return sampling_convenience_dump.likelihood.log_likelihood(params)
+    return evaluate_likelihood(sampling_convenience_dump.likelihood, params, sampling_convenience_dump.use_ratio)
 
 
 class Dynesty(NestedSampler):

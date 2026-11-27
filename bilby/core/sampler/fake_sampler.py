@@ -1,5 +1,6 @@
 import numpy as np
 
+from ..eccentricity import evaluate_likelihood
 from ..result import read_in_result
 from .base_sampler import Sampler
 
@@ -76,7 +77,7 @@ class FakeSampler(Sampler):
             sample = posterior.iloc[i]
 
             params = sample.to_dict()
-            logl = self.likelihood.log_likelihood_ratio(params)
+            logl = evaluate_likelihood(self.likelihood, params, True)
             sample.log_likelihood = logl
             likelihood_ratios.append(logl)
 

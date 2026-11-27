@@ -1,6 +1,6 @@
 """Native eccentric IMR polarizations for independent time-window likelihoods.
 
-The inputs (e, radial anomaly) label the state at the local orbit-averaged
+The inputs (e, radial anomaly) label the state at the specified orbit-averaged
 quadrupole frequency. Frequencies are detector Hz and masses are detector-frame
 solar masses. Time zero is the native model merger epoch. No taper is applied.
 """
@@ -39,11 +39,11 @@ def _seob_native(p, fs, pivot, modes, back):
     dyn = generator._model.dynamics
     times = t[0] + (dyn[:, 0] - dyn[0, 0])*msec
     favg = dyn[:, 7]**1.5/(np.pi*msec)
-    return t, hp.data.data.copy(), hc.data.data.copy(), times, favg
+    return t, hp.data.data.copy(), hc.data.data.copy(), times, favg, dyn[:,5]
 
 
-def _seob(p, fs, pivot, floor, duration, modes):
-    t,hp,hc,tdyn,favg = _seob_native(p,fs,pivot,modes,0.)
+def _seob(p, fs, pivot, floor, duration, modes, local):
+    t,hp,hc,tdyn,favg,ecc = _seob_native(p,fs,pivot,modes,0.)
     # Some starting states trigger the model's automatic secular rewind to
     # its minimum initial separation. Interpolate the *supplied* reference on
     # the native frequency trajectory to measure its true time relative to peak.
@@ -60,7 +60,7 @@ def _seob(p, fs, pivot, floor, duration, modes):
             except EOBDomainError:
                 hi = back
             else:
-                t,hp,hc,tdyn,favg = candidate
+                t,hp,hc,tdyn,favg,ecc = candidate
                 if t[0] <= -duration + 1/fs or favg[0] <= floor*(1+1e-6):
                     break
                 if back >= requested-1/fs:
@@ -76,7 +76,8 @@ def _seob(p, fs, pivot, floor, duration, modes):
             raise EOBDomainError('SEOB backward coverage could not be established')
     t_floor=np.interp(floor,favg,tdyn)
     start=np.searchsorted(t,t_floor-0.51/fs) if favg[0] < floor else 0
-    return t[start:],hp[start:],hc[start:]
+    value = None if local is None else _first_crossing(favg,ecc,local)
+    return t[start:],hp[start:],hc[start:],value
 
 
 def _floor_time_guess(p,pivot,floor):
@@ -141,14 +142,45 @@ def _dali_floor(back_dyn, msec, pivot, floor):
     return None
 
 
-def _dali(p,fs,pivot,floor,duration,modes):
-    t,hp,hc,_ = _dali_native(p,fs,pivot,modes,0.)
+def _first_crossing(f, value, pivot):
+    # Never extrapolate an orbit through plunge or beyond the modeled trajectory.
+    hits=np.flatnonzero((f[:-1]<=pivot) & (f[1:]>=pivot) & (f[1:]>f[:-1]))
+    if not len(hits):
+        return np.nan
+    i=hits[0]
+    return float(np.interp(pivot,f[i:i+2],value[i:i+2]))
+
+
+def _dali_local_eccentricity(dyn, msec, local, circular):
+    # Dalí has no evolved eccentricity state. Estimate e_r from pericentre
+    # and apocentre radius envelopes evaluated at a common orbit-averaged f22.
+    t,phi,r=(np.asarray(dyn[k]) for k in ('t','phi','r'))
+    if circular:
+        return _first_crossing(np.asarray(dyn['MOmega'])/(np.pi*msec),np.zeros_like(t),local)
+    peri=find_peaks(-r)[0]
+    apo=find_peaks(r)[0]
+    if min(len(peri),len(apo))<2:
+        return np.nan
+    tm=np.concatenate([.5*(t[turns[1:]]+t[turns[:-1]]) for turns in (peri,apo)])
+    fm=np.concatenate([np.diff(phi[turns])/(np.pi*msec*np.diff(t[turns])) for turns in (peri,apo)])
+    order=np.argsort(tm)
+    time=_first_crossing(fm[order],tm[order],local)
+    if not max(t[peri[0]],t[apo[0]])<=time<=min(t[peri[-1]],t[apo[-1]]):
+        return np.nan
+    rp=np.interp(time,t[peri],r[peri])
+    ra=np.interp(time,t[apo],r[apo])
+    return (ra-rp)/(ra+rp) if ra>=rp else np.nan
+
+
+def _dali(p,fs,pivot,floor,duration,modes,local):
+    t,hp,hc,dyn = _dali_native(p,fs,pivot,modes,0.)
+    msec=(p['mass_1']+p['mass_2'])*lal.MTSUN_SI
+    value=None if local is None else _dali_local_eccentricity(dyn,msec,local,p['eccentricity']==0.)
     if not t[0]<0<t[-1]:
         raise EOBDomainError('Dalí did not reach a merger epoch')
     needed=duration+t[0]
     if pivot<=floor or needed<=1/fs:
-        return t,hp,hc
-    msec=(p['mass_1']+p['mass_2'])*lal.MTSUN_SI
+        return t,hp,hc,value
     lo,hi=0.,None
     back=min(needed+2/fs,_floor_time_guess(p,pivot,floor)+3/floor)
     for _ in range(22):
@@ -164,7 +196,7 @@ def _dali(p,fs,pivot,floor,duration,modes):
                 n=len(tb) if stop is None else np.searchsorted(tb,stop,side='right')
                 # Use the common reference sample exactly once.
                 return (np.r_[t[0]-tb[1:n][::-1],t],
-                        np.r_[hpb[1:n][::-1],hp],np.r_[hcb[1:n][::-1],hc])
+                        np.r_[hpb[1:n][::-1],hp],np.r_[hcb[1:n][::-1],hc],value)
             if back>=needed+1/fs:
                 raise EOBDomainError('Dalí backward termination precedes requested signal coverage')
             lo=back
@@ -177,11 +209,13 @@ def _dali(p,fs,pivot,floor,duration,modes):
     raise EOBDomainError('Dalí backward coverage could not be established')
 
 
-def waveform(model, parameters, reference_frequency, sampling_frequency, start_frequency, duration):
+def waveform(model, parameters, reference_frequency, sampling_frequency, start_frequency, duration,
+             local_reference_frequency=None):
     """Return (t relative to geocentric merger, plus, cross), without taper.
 
     duration counts needed seconds *before* the peak, including the caller's
-    padding. start_frequency is the publication's generation floor. Orbital phase
+    padding. An optional local_reference_frequency also returns the local eccentricity
+    or NaN if unresolved. start_frequency is the generation floor. Orbital phase
     and radial anomaly are model-native angular coordinates at reference_frequency.
     Dalí uses true anomaly; SEOB uses relativistic anomaly. The common uniform
     angular prior matches the direct model-comparison convention of arXiv:2605.28716.
@@ -206,10 +240,15 @@ def waveform(model, parameters, reference_frequency, sampling_frequency, start_f
     fs=float(sampling_frequency)
     mult=max(1,int(2**np.ceil(np.log2(.56*max(m for _,m in modes)/(np.pi*msec*fs)))))
     fun=_seob if model=='SEOBNRv5EHM' else _dali
-    t,hp,hc=fun(p,fs*mult,reference_frequency,start_frequency,duration,modes)
+    local=local_reference_frequency
+    t,hp,hc,value=fun(p,fs*mult,reference_frequency,start_frequency,duration,modes,
+                      None if local==reference_frequency else local)
     if not len(t) or not (np.isfinite(hp).all() and np.isfinite(hc).all()):
         raise EOBDomainError('No finite strain in the requested model domain')
     if mult>1:
         # Filter continuously across the local reference before decimation.
         hp=resample_poly(hp,1,mult);hc=resample_poly(hc,1,mult)
-    return t[0]+np.arange(len(hp))/fs,hp,hc
+    out=(t[0]+np.arange(len(hp))/fs,hp,hc)
+    if local is None:
+        return out
+    return (*out,p['eccentricity'] if local==reference_frequency else value)

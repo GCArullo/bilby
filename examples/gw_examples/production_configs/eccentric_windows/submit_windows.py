@@ -60,7 +60,7 @@ def ready(base, event, model, window, config, raw_cfg, scripts):
     return signatures
 
 
-def gather(base, plan, scopes, levels, ready_only, scripts):
+def gather(base, plan, scopes, levels, ready_only, scripts, cpus=None):
     jobs = {}
     scopes = [tuple(value.split('/')) for value in scopes]
     seen = set()
@@ -114,7 +114,7 @@ def gather(base, plan, scopes, levels, ready_only, scripts):
                 for level in levels:
                     key = '/'.join((*trial,level))
                     jobs[key] = dict(**sig, sha256_merge=digest((scripts / 'merge_windows.py').read_bytes()),
-                                     chains=npar, cpus=ncpu,
+                                     chains=npar, cpus=cpus or ncpu,
                                      nlive=cfg['sampler']['nlive']//(2 if level=='half' else 1),
                                      maxmcmc=cfg['sampler']['maxmcmc'])
     if set(scopes) - seen:
@@ -148,12 +148,18 @@ def snapshot_sources(folder, source, jobs):
     return snapshot
 
 
-def write_dag(folder, jobs, base, source, python, nmem):
+def write_dag(folder, jobs, base, source, python, nmem, container=None):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'logs').mkdir(exist_ok=True)
     scripts = snapshot_sources(folder, source, jobs)
+    executable = '/usr/bin/apptainer' if container else python
+    # Keep every library single-threaded inside each Bilby pool worker.
+    threads = 'OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1'
+    prefix = (f'exec --cleanenv --env {threads.replace(" ",",")},PYTHONUNBUFFERED=1,MPLBACKEND=Agg,'
+              f'NUMBA_CACHE_DIR={base}/runtime_cache/numba,MPLCONFIGDIR={base}/runtime_cache/matplotlib '
+              f'{container} /opt/conda/envs/bilby/bin/python ' if container else '')
     common = f'''universe = vanilla
-executable = {python}
+executable = {executable}
 initialdir = {base}
 should_transfer_files = NO
 request_cpus = $(cpu)
@@ -163,15 +169,15 @@ accounting_group = ligo.dev.o4.cbc.pe.bilby
 accounting_group_user = gregorio.carullo
 +POOLS = "CIT"
 requirements = (TARGET.POOL_NAME =?= "CIT") && (TARGET.FileSystemDomain =?= "ligo")
-environment = "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 PYTHONUNBUFFERED=1"
+environment = "{threads} PYTHONUNBUFFERED=1"
 getenv = PATH,LD_LIBRARY_PATH,LAL_DATA_PATH,TEOBRESUMS
 notification = Never
 log = {folder}/logs/$(tag).events
 output = {folder}/logs/$(tag).$(Cluster).out
 error = {folder}/logs/$(tag).$(Cluster).err
 '''
-    (folder / 'sample.sub').write_text(common + f'arguments = {scripts}/sample_window.py {base} $(event) $(model) $(window) $(level) $(chain)\nkill_sig = SIGTERM\non_exit_remove = (ExitBySignal || ExitCode != 130)\nqueue\n')
-    (folder / 'merge.sub').write_text(common + f'arguments = {scripts}/merge_windows.py {base} $(event) $(model) $(window) $(level) $(chains)\nqueue\n')
+    (folder / 'sample.sub').write_text(common + f'arguments = {prefix}{scripts}/sample_window.py {base} $(event) $(model) $(window) $(level) $(chain) --cpus $(cpu)\nkill_sig = SIGTERM\non_exit_remove = (ExitBySignal || ExitCode != 130)\nqueue\n')
+    (folder / 'merge.sub').write_text(common + f'arguments = {prefix}{scripts}/merge_windows.py {base} $(event) $(model) $(window) $(level) $(chains)\nqueue\n')
     lines = []
     for key, detail in jobs.items():
         event, model, window, level = key.split('/')
@@ -202,18 +208,26 @@ def main():
     p.add_argument('--ready-only', action='store_true')
     p.add_argument('--submit', action='store_true')
     p.add_argument('--memory-mb', type=int, default=65536)
+    p.add_argument('--cpus', type=int, help='Use this many single-threaded Bilby workers per chain')
+    p.add_argument('--container', type=Path, help='Published TD SIF on the shared CIT filesystem')
     a = p.parse_args()
     base, repo = cli_path(a.base), cli_path(a.repo)
     scripts = repo / 'examples/gw_examples/production_configs/eccentric_windows'
     python = base / 'venv/bin/python'
-    if a.memory_mb <= 0 or not python.is_file():
-        p.error('Need positive memory and a staged BASE/venv/bin/python')
+    container = cli_path(a.container) if a.container else None
+    if a.memory_mb <= 0 or (a.cpus is not None and a.cpus <= 0):
+        p.error('Memory and CPU requests must be positive')
+    if not (container or python).is_file():
+        p.error('Runtime missing: supply the TD container or stage BASE/venv/bin/python')
     plan = json.loads((scripts / 'windows.json').read_bytes())
     root = base / 'submit'
     root.mkdir(exist_ok=True)
     with (root / 'dispatch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        jobs = gather(base, plan, a.scope, a.level or ('full','half'), a.ready_only, scripts)
+        jobs = gather(base, plan, a.scope, a.level or ('full','half'), a.ready_only, scripts, a.cpus)
+        if container:
+            for job in jobs.values():
+                job['container'] = str(container)
         ledger_path = root / 'dispatch.json'
         ledger = json.loads(ledger_path.read_bytes()) if ledger_path.exists() else {}
         selected = {}
@@ -231,7 +245,7 @@ def main():
         fingerprint = json.dumps([selected, a.memory_mb, str(base), str(repo)], sort_keys=True).encode()
         bundle = 'ecc_' + digest(fingerprint)[:18]
         folder = root / bundle
-        dag = write_dag(folder, selected, base, scripts, python, a.memory_mb)
+        dag = write_dag(folder, selected, base, scripts, python, a.memory_mb, container)
         print(f'{dag}: {sum(d["chains"] for d in selected.values())} sample jobs, {len(selected)} merges.', flush=True)
         if not a.submit:
             return

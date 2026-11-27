@@ -1,0 +1,27 @@
+Bootstrap: localimage
+From: {{ TD_BASE }}
+
+%post
+    set -eu
+    export PATH=/opt/conda/envs/bilby/bin:$PATH
+    python -m pip install 'Cython>=3,<4' 'dynesty==3.0.0' 'pyseobnr==0.3.6'
+    python -m pip install --no-deps --no-build-isolation 'pyEFPE @ git+https://github.com/gmorras/pyEFPE.git@5399e06cebdc8cc776b9b5ac11cd1470d12d33b6'
+    git init --quiet /tmp/td-dali
+    git -C /tmp/td-dali fetch --quiet --depth=1 https://git.ligo.org/waveforms/software/teobresums.git 5868b3a965ad4227ac99a3aaf2b348206ea94f48
+    git -C /tmp/td-dali checkout --quiet FETCH_HEAD
+    # Building in the upstream Python directory preserves its sibling C sources.
+    cd /tmp/td-dali/Python
+    python -m pip install --no-deps --no-build-isolation .
+    git rev-parse HEAD > /opt/teobresums_commit.txt
+
+    cd /
+    git init --quiet /tmp/td-bilby
+    git -C /tmp/td-bilby fetch --quiet --depth=1 https://github.com/GCArullo/bilby.git '{{ TD_COMMIT }}'
+    git -C /tmp/td-bilby checkout --quiet FETCH_HEAD
+    python -m pip install -r /tmp/td-bilby/requirements.txt -r /tmp/td-bilby/gw_requirements.txt
+    python -m pip install --no-deps --force-reinstall 'bilby @ git+https://github.com/GCArullo/bilby.git@{{ TD_COMMIT }}'
+    mkdir -p /opt/bilby
+    cp -r /tmp/td-bilby/examples/gw_examples/production_configs/eccentric_windows /opt/bilby/
+    printf '%s\n' '{{ TD_COMMIT }}' > /opt/bilby/td_commit.txt
+    rm -rf /tmp/td-bilby /tmp/td-dali
+    python -m pip cache purge

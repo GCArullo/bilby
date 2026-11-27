@@ -9,6 +9,7 @@ from types import FunctionType
 import lal
 import numpy as np
 from scipy.integrate import solve_ivp
+from scipy.optimize import brentq
 from bilby.gw.conversion import bilby_to_lalsimulation_spins
 from pyEFPE import pyEFPE
 from pyEFPE.waveform.functions import derivatives_prec_avg, solve_ivp_RR_eqs_t
@@ -78,7 +79,8 @@ def model(parameters, reference_frequency, start_frequency, duration):
     return obj
 
 
-def waveform(parameters, reference_frequency, sampling_frequency, start_frequency, duration):
+def waveform(parameters, reference_frequency, sampling_frequency, start_frequency, duration,
+             local_reference_frequency=None):
     """Return (t, hplus, hcross). Native t is seconds relative to geocentric tc."""
     w = model(parameters, reference_frequency, start_frequency, duration)
     lo, hi = w.sol.all_ts[[0,-1]]
@@ -87,10 +89,21 @@ def waveform(parameters, reference_frequency, sampling_frequency, start_frequenc
         raise ValueError('Sampling frequency must be positive.')
     if not np.isfinite(lo+hi) or hi <= lo:
         raise PyEFPEDomainError('Empty or non-finite pyEFPE inspiral.')
-    t = np.arange(np.ceil(max(lo,-duration-1.)*fs), np.floor(hi*fs)+1.)/fs
+    t = np.arange(np.ceil(lo*fs), np.floor(hi*fs)+1.)/fs
     if len(t) < 2:
         raise PyEFPEDomainError('Fewer than two supported pyEFPE time samples.')
     hp, hc = w.generate_tdomain_waveform(t)
     if not (np.isfinite(hp).all() and np.isfinite(hc).all()):
         raise PyEFPEDomainError('Native pyEFPE polarizations are non-finite.')
-    return t, hp, hc
+    if local_reference_frequency is None:
+        return t,hp,hc
+    if local_reference_frequency==reference_frequency:
+        return t,hp,hc,parameters['eccentricity']
+    def frequency_difference(time):
+        y,e2=w.sol(np.array([time]),idxs=[0,1])[:,0]
+        return (y*np.sqrt(1.-e2))**3/(np.pi*(w.m1+w.m2))-local_reference_frequency
+    value=np.nan
+    if frequency_difference(lo)<=0<=frequency_difference(hi):
+        cross=brentq(frequency_difference,lo,hi)
+        value=np.sqrt(np.maximum(0.,w.sol(np.array([cross]),idxs=[1])[0,0]))
+    return t,hp,hc,value

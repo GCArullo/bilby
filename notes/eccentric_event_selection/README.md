@@ -1,5 +1,7 @@
 # Which gravitational-wave event could show eccentricity decreasing in time?
 
+The [early-start campaign](early_start_campaign.md) records the replacement runs, equal-SNR cuts for GW190521 and GW231123, and the required eccentric waveform failure diagnostic.
+
 The [production windows and sampler settings](production_windows.md) give the final cuts and reference frequencies for the launched campaign, including the two- and three-window comparisons. The initial screen below records the earlier candidate ranking.
 
 **Start with GW200105_162426.** Use two adjacent windows and put their common boundary about 2.0 s before the peak, near a mean quadrupole frequency of 50 Hz. The original eccentric analysis gives about 24.4 s of inspiral above 20 Hz. At its highest-likelihood retained sample, the native pyEFPE dynamics give eccentricities of 0.147, 0.096, 0.070 and 0.043 at 20, 30, 40 and 60 Hz. Independent eccentric IMR fits recover similar eccentricities at 20 Hz despite different component masses. The event has enough cycles in both windows to define two local eccentricities. The limiting factor is the small eccentric imprint left in the late data. [Original eccentric analysis](https://arxiv.org/abs/2503.15393) · [Frequency evolution with overlapping lower cutoffs](https://arxiv.org/abs/2509.26152) · [Maximum-likelihood rows and native evolution](nsbh.md)

@@ -341,5 +341,156 @@
         "k3w3"
       ]
     }
+  },
+  "GW190521": {
+    "event": "GW190521",
+    "geocent_time": 1242442967.4073195,
+    "ra": 6.220905837488196,
+    "dec": -1.1395085322001965,
+    "sampling_frequency": 1024,
+    "duration": 8.0,
+    "minimum_frequency": {
+      "H1": 11,
+      "L1": 11,
+      "V1": 11,
+      "waveform": 5.5
+    },
+    "generation_floor_by_model": {
+      "TEOBResumS-Dali": 4.0,
+      "SEOBNRv5EHM": 5.5
+    },
+    "maximum_frequency": {
+      "H1": 448,
+      "L1": 448,
+      "V1": 448
+    },
+    "post_trigger_duration": 2.0,
+    "reference_frequency": 5.5,
+    "ml": {
+      "mass_1": 175.4876048834314,
+      "mass_2": 103.21274380319002,
+      "chirp_mass": 116.34838507832157,
+      "mass_ratio": 0.5881483417119383,
+      "spin_1z": 0.2607283558276693,
+      "spin_2z": 0.4641216422539197,
+      "mean_per_ano": 1.6021611937611477,
+      "theta_jn": 0.31448107755400845,
+      "phase": 5.994738824551131,
+      "luminosity_distance": 5347.74929191786,
+      "ra": 6.220905837488196,
+      "dec": -1.1395085322001965,
+      "psi": 1.8271059774860514,
+      "eccentricity": 0.6770063317784163,
+      "geocent_time": 1242442967.4073195
+    },
+    "detectors": [
+      "H1",
+      "L1",
+      "V1"
+    ],
+    "windows": {
+      "k2w1": {
+        "bounds": [
+          -6.0,
+          0.0179443359375
+        ],
+        "f_ref": 5.5,
+        "ecc_ml": 0.6770063317784163,
+        "network_snr": 6.487419121024364,
+        "network_snr_by_model": {
+          "TEOBResumS-Dali": 6.487419121024364,
+          "SEOBNRv5EHM": 9.297279628015986
+        }
+      },
+      "k2w2": {
+        "bounds": [
+          0.0179443359375,
+          2.0
+        ],
+        "f_ref": 5.5,
+        "ecc_ml": 0.6770063317784163,
+        "network_snr": 9.915440498253236,
+        "network_snr_by_model": {
+          "TEOBResumS-Dali": 9.915440498253236,
+          "SEOBNRv5EHM": 6.099975635815144
+        }
+      }
+    },
+    "designs": {
+      "2": [
+        "k2w1",
+        "k2w2"
+      ]
+    }
+  },
+  "GW231123": {
+    "event": "GW231123_135430",
+    "geocent_time": 1384782888.6093497,
+    "ra": 3.9839156258884714,
+    "dec": 0.7484765889707525,
+    "sampling_frequency": 1024,
+    "duration": 8.0,
+    "minimum_frequency": {
+      "H1": 20,
+      "L1": 20,
+      "waveform": 10.0
+    },
+    "generation_floor_by_model": {
+      "TEOBResumS-Dali": 5.5,
+      "SEOBNRv5EHM": 10.0
+    },
+    "maximum_frequency": {
+      "H1": 448,
+      "L1": 448
+    },
+    "post_trigger_duration": 2.0,
+    "reference_frequency": 10.0,
+    "ml": {
+      "mass_1": 271.2064078532426,
+      "mass_2": 99.39263179420068,
+      "chirp_mass": 139.51201911714955,
+      "mass_ratio": 0.3664833459539232,
+      "spin_1z": 0.9414224313551653,
+      "spin_2z": -0.1359314198715645,
+      "mean_per_ano": 4.269265268944189,
+      "theta_jn": 0.29941612862682276,
+      "phase": 2.4065848506477243,
+      "luminosity_distance": 5137.790577592251,
+      "ra": 3.9839156258884714,
+      "dec": 0.7484765889707525,
+      "psi": 2.125027554113731,
+      "eccentricity": 0.29491277058285104,
+      "geocent_time": 1384782888.6093497
+    },
+    "detectors": [
+      "H1",
+      "L1"
+    ],
+    "windows": {
+      "k2w1": {
+        "bounds": [
+          -6.0,
+          0.0224609375
+        ],
+        "f_ref": 10.0,
+        "ecc_ml": 0.29491277058285104,
+        "network_snr": 10.889832608541404
+      },
+      "k2w2": {
+        "bounds": [
+          0.0224609375,
+          2.0
+        ],
+        "f_ref": 10.0,
+        "ecc_ml": 0.29491277058285104,
+        "network_snr": 10.807890807880039
+      }
+    },
+    "designs": {
+      "2": [
+        "k2w1",
+        "k2w2"
+      ]
+    }
   }
 }

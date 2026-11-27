@@ -1,6 +1,12 @@
 BILBY_BRANCH?=sine_gaussians_addition
 BILBY_PIPE_BRANCH?=$(BILBY_BRANCH)
 PESUMMARY_REF?=master
+# Refresh TD from its registered standard image, keeping its validated pipe,
+# PESummary, LAL data and operating system. An explicit local SIF is optional.
+ifeq ($(BILBY_BRANCH),TD)
+TD_BASE?=$(shell python3 -c 'import json; print(json.load(open("container_images.json"))["TD"].replace("osdf:///","/osdf/"))')
+TD_COMMIT?=$(shell git rev-parse HEAD)
+endif
 CIT?=true
 USERNAME=$(shell htdecodetoken | jq .uid -a -r -- | tr -d '"')
 BILBY_VERSION=$(shell cat bilby_version.txt)
@@ -26,12 +32,18 @@ default: image
 clean:
 	rm -f temp_image.sif bilby_version.txt bilby_commit.txt bilby_pipe_version.txt bilby_pipe_commit.txt pesummary_version.txt pesummary_commit.txt
 
+ifeq ($(BILBY_BRANCH),TD)
+temp_image.sif: td-update.def
+	apptainer build --force --build-arg TD_BASE="$(TD_BASE)" --build-arg TD_COMMIT="$(TD_COMMIT)" $@ $<
+else
 temp_image.sif: image.def
 	apptainer build --force \
 		--build-arg BILBY_BRANCH="$(BILBY_BRANCH)" \
 		--build-arg BILBY_PIPE_BRANCH="$(BILBY_PIPE_BRANCH)" \
 		--build-arg PESUMMARY_REF="$(PESUMMARY_REF)" \
 		temp_image.sif image.def
+
+endif
 
 bilby_version.txt: temp_image.sif
 	apptainer exec temp_image.sif python -c 'import bilby; print(bilby.__version__)' > bilby_version.txt
@@ -53,7 +65,12 @@ pesummary_commit.txt: temp_image.sif
 
 validate: temp_image.sif
 	apptainer exec temp_image.sif python -c 'from lalsimulation.gwsignal.models import gwsignal_get_waveform_generator; gwsignal_get_waveform_generator("SEOBNRv5PHM")'
+ifeq ($(BILBY_BRANCH),TD)
+	apptainer exec --cleanenv temp_image.sif python -c 'import EOBRun_module, pyEFPE, importlib.metadata as m, json; from bilby.core.eccentricity import write_report; assert m.version("pyseobnr") == "0.3.6"; assert json.loads(m.distribution("bilby").read_text("direct_url.json"))["vcs_info"]["commit_id"] == "$(TD_COMMIT)"'
+	apptainer exec --cleanenv temp_image.sif python /opt/bilby/eccentric_windows/sample_window.py --help
+else
 	apptainer exec --cleanenv temp_image.sif python -c 'from bilby_pipe.plot import _cbc_parameters, _is_sine_gaussian_parameter; independent={"independent_sine_gaussian_0_hrss": 1., "independent_sine_gaussian_ra": 1., "independent_sine_gaussian_parameters": [{}]}; assert all(_is_sine_gaussian_parameter(key) for key in independent); assert _cbc_parameters({"chirp_mass": 30., **independent}) == {"chirp_mass": 30.}'
+endif
 	apptainer exec --cleanenv temp_image.sif python -c 'import os; files={"NRSur7dq4_v1.0.h5": 10**7, "NRSur7dq4Remnant_v1.0.h5": 10**8}; bad={name: os.path.getsize("/opt/lalsimulation-data/" + name) for name, minimum in files.items() if os.path.getsize("/opt/lalsimulation-data/" + name) <= minimum}; assert not bad, "git-lfs left pointer or truncated files: {}".format(bad)'
 	apptainer exec --cleanenv temp_image.sif python -c 'import lal, lalsimulation as ls, numpy as np; hp,hc=ls.SimInspiralChooseTDWaveform(80*lal.MSUN_SI,60*lal.MSUN_SI,0.,0.,0.,0.,0.,0.,500e6*lal.PC_SI,0.4,0.,0.,0.,0.,1/4096.,20.,20.,lal.CreateDict(),ls.NRSur7dq4); assert hp.data.length == hc.data.length > 0 and all(np.isfinite(h.data.data).all() and np.any(h.data.data) for h in (hp,hc))'
 	apptainer exec --cleanenv temp_image.sif python -c 'import lal, lalsimulation as ls, numpy as np; mf=float(ls.NRSur7dq4Remnant(4./3.,0.,0.,0.,0.,0.,0.,"mf",lal.CreateDict()).data[0]); assert np.isfinite(mf) and 0. < mf < 1.'

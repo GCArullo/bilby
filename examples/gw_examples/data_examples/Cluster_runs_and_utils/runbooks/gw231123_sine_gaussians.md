@@ -53,6 +53,26 @@ set this explicitly with `--maxmcmc "$MAXMCMC"`. Run and web outputs are written
 below `$HOME/public_html/GW231123` by default, with each summary in
 `Runs/<run-name>/web`.
 
+#### Recovering a PESummary page from a completed run
+
+Use the existing `*_merge_result.hdf5` as the source. Retry only the
+PESummary node. Use a short `--labels` value since PESummary repeats it in
+HTML filenames.
+
+- For `--NRSur_fits`, transfer both `NRSur7dq4_v1.0.h5` and
+  `NRSur7dq4Remnant_v1.0.h5`. Set `LAL_DATA_PATH` to their directory as
+  seen by the worker. Pass the transferred PSD and calibration files to
+  `--psd` and `--calibration` using their worker paths.
+- If an older reader raises a complex-versus-float error in the redshift
+  conversion, check the complex matched-filter SNRs in
+  `injection_parameters`. In a copy for PESummary, store the real part at the
+  original key, the magnitude at `<key>_abs`, and the phase in radians at
+  `<key>_angle`. Check that magnitude and phase reconstruct each original SNR
+  and that every posterior column and the log Bayes factor match the Bilby file.
+- For CBC + SG pages, if `multipole_snr` fails reading the PSD's `delta_f`,
+  omit `--calculate_multipole_snr` from the page retry. The detector, CBC,
+  and SG SNRs computed during sampling are available in the result.
+
 The generated recovery configs use `nlive=2000` for the baseline CBC run.
 Coherent and incoherent configurations use `nlive=2500` for one recovered SG
 and `nlive=3000` for two or more. A `coherent-independent` configuration adds

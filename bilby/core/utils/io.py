@@ -535,8 +535,8 @@ def encode_for_hdf5(key, item):
         item_array = np.array(item)
         if len(item) == 0:
             output = item
-        elif np.issubdtype(item_array.dtype, np.number):
-            output = np.array(item)
+        elif item_array.dtype == np.bool_ or np.issubdtype(item_array.dtype, np.number):
+            output = item_array
         elif issubclass(item_array.dtype.type, str) or None in item:
             output = list()
             for value in item:

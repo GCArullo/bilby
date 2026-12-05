@@ -314,6 +314,14 @@ class TestResult(unittest.TestCase):
     def test_save_and_load_hdf5(self):
         self._save_and_load_test(extension='hdf5')
 
+    def test_hdf5_round_trip_boolean_posterior(self):
+        self.result.posterior["resolved"] = self.result.posterior["x"] > 0
+        self.result.save_to_file(extension="hdf5")
+        loaded = bilby.core.result.read_in_result(
+            outdir=self.outdir, label=self.result.label, extension="hdf5"
+        )
+        pd.testing.assert_series_equal(loaded.posterior["resolved"], self.result.posterior["resolved"])
+
     def _save_and_load_test(self, extension, gzip=False):
         self.result.save_to_file(extension=extension, gzip=gzip)
         loaded_result = bilby.core.result.read_in_result(

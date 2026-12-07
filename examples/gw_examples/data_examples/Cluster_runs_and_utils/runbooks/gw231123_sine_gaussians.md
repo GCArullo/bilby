@@ -69,6 +69,12 @@ HTML filenames.
   original key, the magnitude at `<key>_abs`, and the phase in radians at
   `<key>_angle`. Check that magnitude and phase reconstruct each original SNR
   and that every posterior column and the log Bayes factor match the Bilby file.
+- For an SG injection, the reader can also fail with `must be real number,
+  not dict`. Compare each element of `injection_parameters/sine_gaussian_parameters/content/<i>`
+  with the scalar injection fields `sine_gaussian_<i>_<parameter>`. If every
+  injected value is present and equal, remove the nested group from the
+  PESummary copy. Load the copy with the page's container and verify the
+  posterior sample count before resubmitting.
 - For CBC + SG pages, if `multipole_snr` fails reading the PSD's `delta_f`,
   omit `--calculate_multipole_snr` from the page retry. The detector, CBC,
   and SG SNRs computed during sampling are available in the result.

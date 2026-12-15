@@ -53,6 +53,19 @@ set this explicitly with `--maxmcmc "$MAXMCMC"`. Run and web outputs are written
 below `$HOME/public_html/GW231123` by default, with each summary in
 `Runs/<run-name>/web`.
 
+Before submitting a copied or renamed workflow, compare the PESummary
+`--webdir` in the DAG with `transfer_output_files` in the page submit file.
+Both paths must point to the same worker directory. Include the full run
+suffix, such as `_A_parallel_bilby24`, in both. Otherwise PESummary can
+finish successfully and HTCondor will hold the job during output transfer.
+
+For a CBC-only injection recovered with the transdimensional 0, 1 or 2 SG
+model, set `n_sg=0` in the injection metadata before computing per-detector
+likelihoods. Keep the sampled `n_sg` values free. Test the injection and one
+sample from each populated model through posterior conversion. If conversion
+fails after sampling, preserve the intermediate HDF5 file and retry conversion
+from its saved samples. Check that the samples and evidence are unchanged.
+
 #### Recovering a PESummary page from a completed run
 
 Use the existing `*_merge_result.hdf5` as the source. Retry only the

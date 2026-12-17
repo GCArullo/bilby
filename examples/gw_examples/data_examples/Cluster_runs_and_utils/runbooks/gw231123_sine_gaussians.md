@@ -68,7 +68,21 @@ from its saved samples. Check that the samples and evidence are unchanged.
 
 #### Recovering a PESummary page from a completed run
 
-Use the existing `*_merge_result.hdf5` as the source. Retry only the
+Before using a merge, check every chain named in the DAG's merge arguments.
+An MPI worker can abort after creating an empty HDF5 file. Older versions
+of `bilby_result --merge` warn about unreadable inputs and can still write
+a result from the surviving chains. Check the explicit input paths in the
+run's Bilby environment. For example, for three chains, set `result_dir`
+and `analysis_label` to match the DAG and run:
+
+```bash
+merge_inputs=("$result_dir/${analysis_label}_par"{0,1,2}"_result.hdf5")
+python -c 'import sys; from bilby.core.result import read_in_result_list; read_in_result_list(sys.argv[1:], invalid="error")' "${merge_inputs[@]}"
+```
+
+Use the indices configured for that run. If the check fails, label any
+page made from a surviving chain with its chain index. Use the verified
+merged HDF5 for a complete run. Retry only the
 PESummary node. Use a short `--labels` value since PESummary repeats it in
 HTML filenames.
 
@@ -82,6 +96,10 @@ HTML filenames.
   original key, the magnitude at `<key>_abs`, and the phase in radians at
   `<key>_angle`. Check that magnitude and phase reconstruct each original SNR
   and that every posterior column and the log Bayes factor match the Bilby file.
+- For a SEOBNRv5PHM page, older PESummary versions can fail during
+  `--NRSur_fits` when looking up the approximant in LALSimulation. To show
+  the sampled posterior without recalculating remnant properties, remove
+  that flag and the two spin-evolution flags and add `--disable_remnant`.
 - For an SG injection, the reader can also fail with `must be real number,
   not dict`. Compare each element of `injection_parameters/sine_gaussian_parameters/content/<i>`
   with the scalar injection fields `sine_gaussian_<i>_<parameter>`. If every

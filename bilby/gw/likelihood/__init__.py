@@ -16,6 +16,7 @@ from .whittle import (
     GaussianParametricGravitationalWaveTransient,
     WhittleGravitationalWaveTransient,
 )
+from .windowed_time_domain import WindowedTimeDomainGravitationalWaveTransient
 
 from ..source import lal_binary_black_hole
 from ..waveform_generator import WaveformGenerator

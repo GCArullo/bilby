@@ -1,0 +1,3 @@
+data/
+outdir_*/
+__pycache__/

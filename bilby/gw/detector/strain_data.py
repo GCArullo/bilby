@@ -204,10 +204,24 @@ class InterferometerStrainData(object):
         elif self._frequency_domain_strain is not None:
             self._time_domain_strain = utils.infft(
                 self.frequency_domain_strain, self.sampling_frequency)
+            self._time_domain_from_masked_spectrum = True
             return self._time_domain_strain
 
         else:
             raise ValueError("time domain strain data not yet set")
+
+    @property
+    def unmasked_time_domain_strain(self):
+        """Input strain before applying Bilby's frequency mask or FFT taper.
+
+        A cached inverse transform of the masked spectrum can already contain
+        leakage from a transient. Recover the original spectrum in that case.
+        """
+        if self._frequency_domain_strain is None or (
+                self._time_domain_strain is not None
+                and not getattr(self, '_time_domain_from_masked_spectrum', False)):
+            return self.time_domain_strain
+        return utils.infft(self._frequency_domain_strain, self.sampling_frequency)
 
     @property
     def frequency_domain_strain(self):
@@ -362,6 +376,7 @@ class InterferometerStrainData(object):
         strain = TimeSeries(self.time_domain_strain, sample_rate=self.sampling_frequency)
         strain = strain.filter(bp, filtfilt=True)
         self._time_domain_strain = strain.value
+        self._time_domain_from_masked_spectrum = False
 
     def create_power_spectral_density(
             self, fft_length, overlap=0, name='unknown', outdir=None,
@@ -498,6 +513,7 @@ class InterferometerStrainData(object):
         logger.debug('Setting data using provided time_domain_strain')
         if np.shape(time_domain_strain) == np.shape(self.time_array):
             self._time_domain_strain = time_domain_strain
+            self._time_domain_from_masked_spectrum = False
             self._frequency_domain_strain = None
         else:
             raise ValueError("Data times do not match time array")
@@ -530,6 +546,7 @@ class InterferometerStrainData(object):
                                           sampling_frequency=sampling_frequency,
                                           start_time=start_time)
         self._time_domain_strain = xp.asarray(time_series.value)
+        self._time_domain_from_masked_spectrum = False
         self._frequency_domain_strain = None
         self._channel = time_series.channel
 
@@ -619,7 +636,7 @@ class InterferometerStrainData(object):
 
         logger.debug('Setting data using provided frequency_domain_strain')
         if np.shape(frequency_domain_strain) == np.shape(self.frequency_array):
-            self._frequency_domain_strain = frequency_domain_strain
+            self.frequency_domain_strain = frequency_domain_strain
             self.window_factor = 1
         else:
             raise ValueError("Data frequencies do not match frequency_array")
@@ -657,7 +674,7 @@ class InterferometerStrainData(object):
         self._time_array = xp.asarray(self.time_array)
 
         if self.duration == duration and frequency_array.shape == self.frequency_array.shape:
-            self._frequency_domain_strain = frequency_domain_strain
+            self.frequency_domain_strain = frequency_domain_strain
         else:
             raise ValueError("Data frequencies do not match frequency_array")
 
@@ -715,7 +732,7 @@ class InterferometerStrainData(object):
         )
 
         if np.array_equal(frequency_array, self.frequency_array):
-            self._frequency_domain_strain = frequency_domain_strain
+            self.frequency_domain_strain = frequency_domain_strain
         else:
             raise ValueError("Data frequencies do not match frequency_array")
 
@@ -742,8 +759,8 @@ class InterferometerStrainData(object):
                                                                     start_time=start_time)
         logger.debug('Setting zero noise data')
         xp = aac.get_namespace(self.frequency_array)
-        self._frequency_domain_strain = xp.zeros_like(self.frequency_array,
-                                                      dtype=complex)
+        self.frequency_domain_strain = xp.zeros_like(self.frequency_array,
+                                                     dtype=complex)
 
     def set_from_frame_file(
             self, frame_file, sampling_frequency, duration, start_time=0,

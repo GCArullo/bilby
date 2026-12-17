@@ -13,7 +13,7 @@ MODES = ("gaussian", "hyperbolic", "excise_before_whitening", "excise_after_whit
 WIDTHS = (250, 500, 750, 1000)  # ms on each side
 
 
-def config(mode, width, tag):
+def config(mode, width, tag, kind):
     # For a stationary Gaussian the window is just a partition with unit variance.
     stationary = mode == "stationary"
     source = "excise_after_whitening" if stationary else mode
@@ -23,18 +23,23 @@ def config(mode, width, tag):
     if mode == "gaussian":
         treatment += ", infer_sigma: True"
     args = f"{{time_window: {{L1: [{lo:.3f}, {hi:.3f}]}}, window_mode: {treatment}}}"
-    for key, value in (("label", f"GW170817_injection_{tag}"), ("outdir", "outdir"),
+    for key, value in (("label", f"GW170817_{kind}_{tag}"), ("outdir", "outdir"),
                        ("extra-likelihood-kwargs", args)):
         text, count = re.subn(rf"^{key} = .*", f"{key} = {value}", text, flags=re.M)
         if count != 1:
             raise ValueError(f"Expected exactly one {key}")
     text = re.sub(r"^# .*\n", "", text, flags=re.M)
-    return "# Pre-injected strain. The Condor worker runs Bilby Pipe locally.\n" + text
+    strain = "Real GWOSC strain with the L1 glitch" if kind == "real" else "Pre-injected strain"
+    return f"# {strain}. The Condor worker runs Bilby Pipe locally.\n" + text
 
 
-def stage(base):
+def stage(base, real_data=False):
+    kind = "real" if real_data else "injection"
     manifest = json.loads((base / "data/manifest.json").read_text())
-    if manifest["injection"] != json.loads((HERE / "injection.json").read_text()):
+    if real_data:
+        if manifest["injection"] is not None or not manifest.get("source"):
+            raise ValueError("Expected the GWOSC data manifest from prepare_data.py")
+    elif manifest["injection"] != json.loads((HERE / "injection.json").read_text()):
         raise ValueError("Wrong injection parameters")
     source = base / "source"
     source.mkdir()
@@ -51,10 +56,10 @@ def stage(base):
         job = base / tag
         job.mkdir()
         (job / "data").symlink_to("../data", target_is_directory=True)
-        (job / "config.ini").write_text(config(mode, width, tag))
+        (job / "config.ini").write_text(config(mode, width, tag, kind))
         memory = 16384 if mode == "excise_before_whitening" else 8192
         lines.extend([f"JOB {tag} sample.sub", f'VARS {tag} tag="{tag}" mem="{memory}"'])
-    (submit / "injection.dag").write_text("\n".join(lines) + "\n")
+    (submit / f"{kind}.dag").write_text("\n".join(lines) + "\n")
     # Each worker uses the same immutable data bundle and its own checkpoint directory.
     (submit / "sample.sub").write_text(f"""universe = vanilla
 executable = {sys.executable}
@@ -78,10 +83,12 @@ kill_sig = SIGTERM
 on_exit_remove = (ExitBySignal || ExitCode != 77)
 queue
 """)
-    print(f"Staged {len(cases)} recoveries. Submit injection.dag from {submit}")
+    print(f"Staged {len(cases)} recoveries. Submit {kind}.dag from {submit}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("campaign", type=Path)
-    stage(parser.parse_args().campaign.resolve())
+    parser.add_argument("--real-data", action="store_true", help="Use GWOSC strain from prepare_data.py")
+    args = parser.parse_args()
+    stage(args.campaign.resolve(), args.real_data)

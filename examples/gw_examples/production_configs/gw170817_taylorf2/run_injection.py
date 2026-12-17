@@ -1,4 +1,4 @@
-"""Run one local Bilby Pipe analysis on pre-injected strain inside a CIT job."""
+"""Run one local Bilby Pipe analysis on real or pre-injected strain inside a CIT job."""
 
 import argparse
 import json
@@ -13,7 +13,8 @@ from verify import Direct, WindowedTaylorF2, analysis_input
 def check(analysis, truth):
     likelihood, priors = analysis.get_likelihood_and_priors()
     assert isinstance(likelihood, WindowedTaylorF2)
-    p = truth.copy()
+    # The real-data check evaluates the pilot point without adding any signal.
+    p = truth.copy() if truth is not None else json.loads(Path(__file__).with_name("injection.json").read_text())
     if likelihood.window_mode == "hyperbolic":
         p.update(alpha=0.15, delta=0.1)
     elif likelihood.noise_parameter_keys:
@@ -25,7 +26,7 @@ def check(analysis, truth):
     fast = likelihood.log_likelihood(p)
     reference = Direct.log_likelihood(likelihood, p)
     if not abs(fast - reference) < 1e-3:
-        raise ValueError(f"Full-grid check failed at injection: {fast} vs {reference}")
+        raise ValueError(f"Full-grid check failed at pilot point: {fast} vs {reference}")
     if analysis.label.endswith("_stationary"):
         # With sigma=1 the auxiliary partition must cancel identically.
         pol = likelihood.waveform_generator.frequency_domain_strain(p.copy())
@@ -35,6 +36,8 @@ def check(analysis, truth):
             c = likelihood._detector_likelihood_caches[ifo.name]
             r = c.data - likelihood._signal_time_domain(ifo, pol, p)
             total += c.log_normalisation - np.dot(r, r) / 2 - len(r[c.window]) * np.log(2 * np.pi) / 2
+            if truth is None:
+                continue
             # Independent end-to-end check: removal of the recovered template
             # and the published glitch must return exactly our noise draw.
             if ifo.name == "L1":
@@ -56,6 +59,9 @@ if __name__ == "__main__":
             raise ValueError(f"Changed campaign input: {filename}")
     truth = manifest["injection"]
     run = analysis_input(Path("config.ini").resolve(), truth)
+    kind = "real" if truth is None else "injection"
+    if not run.label.startswith(f"GW170817_{kind}_"):
+        raise ValueError("Data manifest and analysis label disagree")
     if args.check:
         check(run, truth)
     else:

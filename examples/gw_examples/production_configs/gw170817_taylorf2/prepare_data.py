@@ -1,6 +1,7 @@
 """Prepare the public, glitch-containing GWTC-1 strain and matching PSDs."""
 
 import hashlib
+import json
 from pathlib import Path
 import shutil
 from urllib.request import urlopen
@@ -82,6 +83,14 @@ def write_psds(spectrum, directory):
         np.savetxt(directory / f"{ifo}_psd.txt", grid, fmt=["%.8f", "%.10e"])
 
 
+def write_manifest(directory):
+    files = [directory / f"{ifo}{suffix}" for ifo in ("H1", "L1", "V1") for suffix in (".hdf5", "_psd.txt")]
+    manifest = dict(source=GWOSC, source_sha256=SHA256, injection=None,
+                    gps_start=START, sampling_frequency=RATE, duration=DURATION,
+                    sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     Path("data").mkdir(exist_ok=True)
     write_psds(np.loadtxt(fetch(PSD, "PSD")), Path("data"))
@@ -91,3 +100,4 @@ if __name__ == "__main__":
             f"data/{ifo}.hdf5", format="hdf5", overwrite=True
         )
         print(f"{ifo}  {len(y)} samples starting at GPS {START}")
+    write_manifest(Path("data"))

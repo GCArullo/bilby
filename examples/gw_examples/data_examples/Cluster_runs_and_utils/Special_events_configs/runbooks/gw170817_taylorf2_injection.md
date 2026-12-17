@@ -85,3 +85,30 @@ Compare posterior offsets and widths against the injection, especially for
 chirp mass, mass ratio and tidal deformability. Excision changes the observed
 data, so a raw evidence difference across masks has no direct Bayes-factor
 interpretation. One noise draw alone cannot establish ensemble bias.
+
+## Repeat on real GW170817
+
+Use the same 17 configurations and priors. Read the original H1, L1 and V1
+[GWOSC v3 strain](https://gwosc.org/eventapi/html/GWTC-1-confident/GW170817/v3/)
+with the Livingston glitch present. The original campaign used
+`TaylorF2_real_20261217`. Use a fresh directory. Prepare the files once,
+then stage on CIT. If preparing locally, copy only the three detector HDF5s,
+the three PSD text files and the manifest into the campaign data directory.
+
+```bash
+CFG=$(git rev-parse --show-toplevel)/examples/gw_examples/production_configs/gw170817_taylorf2
+OUT=$HOME/public_html/GWTC_parametric_noise/Runs/GW170817/TaylorF2_real_$(date +%Y%m%d_%H%M%S)
+export PATH="$HOME/envs/bilby_TD_170817_real/bin:$PATH"
+mkdir -p "$OUT"
+(cd "$OUT" && python "$CFG/prepare_data.py")
+python "$CFG/submit_injection.py" "$OUT" --real-data
+cd "$OUT/submit"
+condor_submit_dag -batch-name GW170817_TaylorF2_real real.dag
+```
+
+The manifest sets `injection` to null. The worker verifies every checksum
+and the real-data label. In `--check` mode the pilot point is used only to
+compare likelihoods. The production sampler receives no injection parameters.
+Results go to `<tag>/outdir/result/GW170817_real_<tag>_result.hdf5`.
+Compare these posteriors with one another. Only the simulated campaign
+has a known injected signal.

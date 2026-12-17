@@ -15,6 +15,14 @@ def check(analysis, truth):
     assert isinstance(likelihood, WindowedTaylorF2)
     # The real-data check evaluates the pilot point without adding any signal.
     p = truth.copy() if truth is not None else json.loads(Path(__file__).with_name("injection.json").read_text())
+    if likelihood._with_sg:
+        # Nonzero test bursts, used only in the full-grid comparison.
+        count = int(analysis.label[-1])
+        rows = [(6.44e-21, 23.5, 1.28, -0.00651, 0.93), (1.31e-21, 123., 1.03, -0.00065, 4.49)]
+        for i, row in enumerate(rows[:count]):
+            for field, value in zip(("hrss", "frequency", "Q", "time_offset", "phase_offset"), row):
+                p[f"sine_gaussian_{i}_L1_{field}"] = value
+        assert analysis.sampler_kwargs["nlive"] == 2048
     if likelihood.window_mode == "hyperbolic":
         p.update(alpha=0.15, delta=0.1)
     elif likelihood.noise_parameter_keys:

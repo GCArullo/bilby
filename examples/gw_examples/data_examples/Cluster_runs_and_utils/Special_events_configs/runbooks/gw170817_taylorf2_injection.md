@@ -112,3 +112,61 @@ compare likelihoods. The production sampler receives no injection parameters.
 Results go to `<tag>/outdir/result/GW170817_real_<tag>_result.hdf5`.
 Compare these posteriors with one another. Only the simulated campaign
 has a known injected signal.
+
+## Fit a glitch waveform in Livingston
+
+Run each of `sg1` and `sg2` on the same GWOSC and simulated strain as above.
+The coherent TaylorF2 source is unchanged. Only L1 gets the sum of one or
+two detector-frame sine-Gaussians. Use unit Gaussian noise throughout, as in
+the stationary control. The auxiliary time partition cancels. The centre-time
+prior does not truncate the waveform.
+
+Each burst has five independent parameters. In this configuration,
+`sine_gaussian_<index>_L1_time_offset` is measured from **GPS 1187008881.389**
+in L1. The source corrects for Bilby's CBC arrival shift, so moving the BNS
+does not move the glitch. The burst uses Bilby's detector-local plus and
+cross sum, with the following exploratory priors.
+
+| Parameter | Prior |
+| --- | --- |
+| Time offset | Uniform from −1 to +1 s |
+| Frequency | Log-uniform from 10 to 512 Hz |
+| Q | Log-uniform from 0.1 to 12 |
+| hrss per polarisation | Log-uniform from 1e−23 to 1e−19 strain √s |
+| Phase offset | Uniform on [0, 2π), periodic |
+
+The released glitch has substantial power near the 23 Hz analysis edge.
+A broad pulse can have a lower centre frequency while contributing within
+the band. Check the lower frequency and Q boundaries in the posterior.
+The two bursts are exchangeable. Sort complete parameter tuples before
+interpreting component-specific summaries. No SG values are injected.
+The simulated glitch is still the full BayesWave reconstruction.
+
+The fast likelihood adds (d−h|g) − (g|g)/2 in L1 for the sum g of the
+bursts. It removes the fixed glitch time, then uses 48 Chebyshev nodes
+per 2 Hz cell for the remaining spectrum and power. Weights include the
+full-resolution PSD and CBC basis. Only the CBC terminates at ISCO.
+Use `--check` to compare against the direct waveform before sampling.
+Dynesty uses 2048 live points and the same remaining sampler settings.
+Compare log evidences with the matching stationary control on the same data.
+
+Run on CIT from the TD checkout in the SG environment. Use new directories
+so that existing checkpoints and submitted source copies stay intact.
+
+```bash
+CFG=$(git rev-parse --show-toplevel)/examples/gw_examples/production_configs/gw170817_taylorf2
+ROOT=$HOME/public_html/GWTC_parametric_noise/Runs/GW170817
+OUT=$ROOT/TaylorF2_sg_$(date +%Y%m%d_%H%M%S)
+export PATH="$HOME/envs/bilby_TD_170817_sg/bin:$PATH"
+mkdir -p "$OUT/real" "$OUT/injection"
+for kind in real injection; do
+    ln -s "$ROOT/TaylorF2_${kind}_20261217/data" "$OUT/$kind/data"
+    flags=(--sine-gaussians)
+    if [ "$kind" = real ]; then flags+=(--real-data); fi
+    python "$CFG/submit_injection.py" "$OUT/$kind" "${flags[@]}"
+    (cd "$OUT/$kind/submit" && condor_submit_dag -batch-name "GW170817_sg_$kind" "$kind.dag")
+done
+```
+
+When opening HDF5 results in Bilby, add the corresponding campaign
+`source` directory to `PYTHONPATH` to resolve the saved waveform function.

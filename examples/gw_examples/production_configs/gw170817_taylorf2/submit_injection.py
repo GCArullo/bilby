@@ -1,4 +1,4 @@
-"""Stage the 17 matched GW170817 analyses for the CIT shared filesystem."""
+"""Stage matched GW170817 analyses for the CIT shared filesystem."""
 
 import argparse
 import getpass
@@ -33,7 +33,27 @@ def config(mode, width, tag, kind):
     return f"# {strain}. The Condor worker runs Bilby Pipe locally.\n" + text
 
 
-def stage(base, real_data=False):
+def sg_config(count, kind):
+    """Add exchangeable L1 bursts to the stationary Gaussian control."""
+    text = config("stationary", 250, f"sg{count}", kind)
+    text = text.replace("nlive: 1024", "nlive: 2048")
+    text = text.replace("gw170817_source.binary_neutron_star",
+                        "gw170817_source.binary_neutron_star_sg\nconversion-function = gw170817_source.convert_bns_sg")
+    fields = dict(hrss=("LogUniform", "1e-23", "1e-19"), frequency=("LogUniform", "10", "512"),
+                  Q=("LogUniform", "0.1", "12"), time_offset=("Uniform", "-1", "1"),
+                  phase_offset=("Uniform", "0", "2*np.pi"))
+    priors = []
+    for index in range(count):
+        for field, (prior, lo, hi) in fields.items():
+            name = f"sine_gaussian_{index}_L1_{field}"
+            boundary = ", boundary='periodic'" if field == "phase_offset" else ""
+            priors.append(f"    {name} = {prior}(name='{name}', minimum={lo}, maximum={hi}{boundary})")
+    block = ",\n".join(priors)
+    return ("# Each L1 time_offset is relative to GPS 1187008881.389. Unit Gaussian noise throughout.\n"
+            + text.replace("\n}\n", f",\n{block}\n}}\n", 1))
+
+
+def stage(base, real_data=False, sine_gaussians=False):
     kind = "real" if real_data else "injection"
     manifest = json.loads((base / "data/manifest.json").read_text())
     if real_data:
@@ -51,12 +71,15 @@ def stage(base, real_data=False):
     (submit / "logs").mkdir()
     cases = [("stationary", 250, "stationary")]
     cases.extend((mode, width, f"{mode}_{width}ms") for width in WIDTHS for mode in MODES)
+    if sine_gaussians:
+        cases = [("sg", count, f"sg{count}") for count in (1, 2)]
     lines = []
     for mode, width, tag in cases:
         job = base / tag
         job.mkdir()
         (job / "data").symlink_to("../data", target_is_directory=True)
-        (job / "config.ini").write_text(config(mode, width, tag, kind))
+        ini = sg_config(width, kind) if sine_gaussians else config(mode, width, tag, kind)
+        (job / "config.ini").write_text(ini)
         memory = 16384 if mode == "excise_before_whitening" else 8192
         lines.extend([f"JOB {tag} sample.sub", f'VARS {tag} tag="{tag}" mem="{memory}"'])
     (submit / f"{kind}.dag").write_text("\n".join(lines) + "\n")
@@ -90,5 +113,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("campaign", type=Path)
     parser.add_argument("--real-data", action="store_true", help="Use GWOSC strain from prepare_data.py")
+    parser.add_argument("--sine-gaussians", action="store_true", help="Fit one and two L1 bursts in a fresh campaign")
     args = parser.parse_args()
-    stage(args.campaign.resolve(), args.real_data)
+    stage(args.campaign.resolve(), args.real_data, args.sine_gaussians)

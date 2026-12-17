@@ -1,4 +1,4 @@
-"""Focused TaylorF2 interpolation for the four GW170817 configurations only."""
+"""Focused TaylorF2 interpolation for the targeted GW170817 configurations."""
 
 import numpy as np
 from numpy.polynomial.chebyshev import chebvander
@@ -8,8 +8,8 @@ from scipy.signal import CZT
 
 from bilby.gw.detector.calibration import Recalibrate
 from bilby.gw.likelihood import WindowedTimeDomainGravitationalWaveTransient
-from bilby.gw.source import binary_neutron_star_frequency_sequence
-from gw170817_source import binary_neutron_star, isco
+from bilby.gw.source import binary_neutron_star_frequency_sequence, sinegaussian
+from gw170817_source import GLITCH_GPS, binary_neutron_star, binary_neutron_star_sg, isco
 
 
 # Interpolate the complex response divided by a nearby, non-vanishing carrier.
@@ -53,8 +53,11 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
         cache = super()._build_detector_likelihood_caches()
         wg = self.waveform_generator
         w = wg.waveform_arguments
+        self._with_sg = wg.frequency_domain_source_model is binary_neutron_star_sg
+        if self._with_sg and (self.window_mode != "gaussian" or self.sigma != 1 or self.noise_parameter_keys):
+            raise ValueError("Use a stationary Gaussian for the explicit L1 burst runs")
         if (any(type(ifo.calibration_model) is not Recalibrate for ifo in self.interferometers) or
-                wg.frequency_domain_source_model is not binary_neutron_star or
+                wg.frequency_domain_source_model not in (binary_neutron_star, binary_neutron_star_sg) or
                 w["waveform_approximant"] != "TaylorF2" or w["pn_amplitude_order"] != 0 or
                 (w["pn_phase_order"], w["pn_spin_order"], w["pn_tidal_order"]) != (7, 7, 12) or
                 w["reference_frequency"] != 100 or w.get("mode_array") is not None or
@@ -90,17 +93,27 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
             # Zero the white window for the cross term, or use the filled
             # whitened data directly since (J x)_gap vanishes after inpainting.
             z = c.data.copy()
-            if c.hole_factor is None:
-                z[c.window] = 0.
-            self._background += c.gaussian_background(c.data)
+            if self._with_sg:
+                self._background += c.log_normalisation - 0.5 * np.dot(z, z)
+                self._background -= 0.5 * len(z[c.window]) * np.log(2 * np.pi)
+            else:
+                if c.hole_factor is None:
+                    z[c.window] = 0.
+                self._background += c.gaussian_background(c.data)
             cross = (2 / n) * rfft(z)[self._band].conj() * b * h0
             power = (2 / n) * np.cumsum(abs(b * h0)**2)
             linear = np.concatenate([np.dot(cross[start:stop], mat) for start, stop, mat in self._bins()])
             self._summary[ifo.name] = h0_nodes, linear, power, cross
             if ifo.name == "L1":
+                if self._with_sg:
+                    self._prepare_sg(c, h0 * b, GLITCH_GPS - ifo.start_time)
+                    continue
                 # Inpainting needs (C^-1 h)_gap. All other modes need (B h)_gap.
                 factor = b**2 if c.hole_factor is not None else b
                 self._local = (2 / n) * h0 * factor
+
+        if self._with_sg:
+            return cache
 
         # A chirp-z transform evaluates just the marked inverse-DFT samples.
         self._transforms, self._rotations = [], []
@@ -129,6 +142,12 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
             return super().log_likelihood(parameters)
 
         src = self.waveform_generator._format_parameters(p)
+        if self._with_sg:
+            bursts = src.pop("incoherent_sine_gaussian_parameters", {}).get("L1", [])
+            if not bursts or any(abs(s["time_offset"]) > 1 or s["Q"] / s["frequency"] > 1.2 for s in bursts):
+                return super().log_likelihood(parameters)
+            for key in ("geocent_time", "ra", "dec"):
+                src.pop(key)
         end = np.searchsorted(self._f, isco(src["mass_1"], src["mass_2"]), side="right")
         if not 0 < end <= self._edges[-1]:
             return super().log_likelihood(parameters)
@@ -151,6 +170,9 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
             logl -= 0.5 * abs(ratio[0])**2 * power[end - 1]
             if ifo.name != "L1":
                 continue
+            if self._with_sg:
+                logl += self._sg_correction(bursts, ratio, last, tail)
+                continue
             partial = np.zeros(hi - lo, complex)
             partial[:end - lo] = self._local[lo:end] * tail
             z = (np.dot(ratio[:full], self._projected[:full]) +
@@ -162,3 +184,60 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
                 logl += self._window_log_likelihood(c.data[c.window] - z, p)
             logl += 0.5 * np.dot(z, z)
         return float(logl)
+
+    def _prepare_sg(self, c, carrier, origin):
+        """Integrate smooth burst shapes against the full-resolution data, PSD and CBC basis."""
+        # Remove the fixed glitch time. At most one second of delay remains.
+        # Interpolate in 2 Hz cells of 256 FFT bins, including the burst power.
+        size, order = 256, 48
+        x = -np.cos(np.pi * (np.arange(order) + 0.5) / order)
+        u = (2 * np.arange(size) + 1) / size - 1
+        basis = np.dot(chebvander(u, order - 1), np.linalg.inv(chebvander(x, order - 1)))
+        f = self.waveform_generator.frequency_array
+        nodes = f[:-1:size, None] + x + 1 - 0.5 / 128
+        self._sg_f = np.r_[f[0], nodes.ravel(), f[-1]]
+        self._sg_basis = basis
+        data = rfft(c.data)
+        gain = c.rate * c.whitener * np.exp(-2j * np.pi * f * origin)
+        # DC and Nyquist are real and count once. Treat them separately.
+        self._sg_ends = gain[[0, -1]], data[[0, -1]].real, c.size
+        gain[0] = 0
+        linear = (2 / c.size) * gain.conj() * data
+        power = abs(gain)**2 / c.size
+        self._sg_linear = np.dot(linear[:-1].reshape(-1, size), basis).ravel()
+        self._sg_power = np.dot(power[:-1].reshape(-1, size), basis).ravel()
+        self._sg_cross = (2 / c.size) * gain[self._band].conj() * carrier
+        self._sg_blocks = []
+        for lo, hi, mat in self._bins():
+            first, offset = divmod(self._band.start + lo, size)
+            cells = (offset + hi - lo + size - 1) // size
+            block = np.zeros((cells * size, ORDER), dtype=complex)
+            block[offset:offset + hi - lo] = self._sg_cross[lo:hi, None] * mat
+            weights = np.dot(basis.T, block.reshape(cells, size, ORDER)).transpose(1, 0, 2)
+            self._sg_blocks.append((first, offset, weights.reshape(-1, ORDER)))
+
+    def _sg_correction(self, bursts, ratio, last, tail):
+        """Add (d-h|g) - (g|g)/2 on L1 alone, including all burst cross terms."""
+        g = np.zeros_like(self._sg_f, dtype=complex)
+        for sg in bursts:
+            # Beyond ten spectral widths the envelope is below exp(-50).
+            width = 10 * sg["frequency"] / sg["Q"]
+            i, j = np.searchsorted(self._sg_f, (sg["frequency"] - width, sg["frequency"] + width))
+            component = sinegaussian(self._sg_f[i:j], **sg)
+            g[i:j] += component["plus"] + component["cross"]
+        gain, data, n = self._sg_ends
+        ends = (g[[0, -1]] * gain).real
+        total = np.dot(ends, data - 0.5 * ends) / n
+        g = g[1:-1]
+        total += np.vdot(g, self._sg_linear).real - np.dot(abs(g)**2, self._sg_power)
+        # Use the full FFT grid in the CBC bin crossed by ISCO.
+        order = self._sg_basis.shape[1]
+        for k, (first, offset, weights) in enumerate(self._sg_blocks[:last + 1]):
+            local = g[first * order:first * order + len(weights)]
+            if k == last:
+                dense = np.dot(local.reshape(-1, order), self._sg_basis.T).ravel()
+                lo = self._edges[last]
+                total -= np.vdot(dense[offset:offset + len(tail)], self._sg_cross[lo:lo + len(tail)] * tail).real
+            else:
+                total -= np.vdot(local, np.dot(weights, ratio[k * ORDER:(k + 1) * ORDER])).real
+        return total

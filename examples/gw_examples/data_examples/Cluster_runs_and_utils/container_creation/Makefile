@@ -64,6 +64,7 @@ pesummary_commit.txt: temp_image.sif
 	apptainer exec temp_image.sif python -c 'import importlib.metadata as m, json; print(json.loads(m.distribution("pesummary").read_text("direct_url.json"))["vcs_info"]["commit_id"][:12])' > pesummary_commit.txt
 
 validate: temp_image.sif
+	apptainer exec --cleanenv temp_image.sif python validate_dali.py
 	apptainer exec temp_image.sif python -c 'from lalsimulation.gwsignal.models import gwsignal_get_waveform_generator; gwsignal_get_waveform_generator("SEOBNRv5PHM")'
 ifeq ($(BILBY_BRANCH),TD)
 	apptainer exec --cleanenv temp_image.sif python -c 'import EOBRun_module, pyEFPE, importlib.metadata as m, json; from bilby.core.eccentricity import write_report; assert m.version("pyseobnr") == "0.3.6"; assert json.loads(m.distribution("bilby").read_text("direct_url.json"))["vcs_info"]["commit_id"] == "$(TD_COMMIT)"'

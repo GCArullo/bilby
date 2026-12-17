@@ -487,11 +487,13 @@ def build_sine_gaussian_prior_block(
     *,
     minimum_frequency,
     maximum_frequency,
+    hrss_prior: str = "loguniform",
 ):
     return _build_sine_gaussian_prior_block(
         config,
         minimum_frequency=minimum_frequency,
         maximum_frequency=maximum_frequency,
+        hrss_prior=hrss_prior,
     )
 
 
@@ -632,6 +634,7 @@ def _build_sine_gaussian_prior_block(
     *,
     minimum_frequency,
     maximum_frequency,
+    hrss_prior: str,
 ) -> str:
     if not config.enabled:
         return ""
@@ -644,6 +647,8 @@ def _build_sine_gaussian_prior_block(
             "Invalid sine-Gaussian frequency prior bounds: "
             f"{frequency_minimum} >= {frequency_maximum}"
         )
+    if hrss_prior not in {"loguniform", "uniform"}:
+        raise ValueError(f"Unknown sine-Gaussian hrss prior: {hrss_prior}")
 
     lines = []
     if config.mode == "coherent":
@@ -656,6 +661,7 @@ def _build_sine_gaussian_prior_block(
                     ),
                     frequency_minimum=frequency_minimum,
                     frequency_maximum=frequency_maximum,
+                    hrss_prior=hrss_prior,
                 )
             )
     elif config.mode == "coherent-independent":
@@ -682,6 +688,7 @@ def _build_sine_gaussian_prior_block(
                     ),
                     frequency_minimum=frequency_minimum,
                     frequency_maximum=frequency_maximum,
+                    hrss_prior=hrss_prior,
                 )
             )
     else:
@@ -696,6 +703,7 @@ def _build_sine_gaussian_prior_block(
                         upper_bound_name=previous_hrss_name,
                         frequency_minimum=frequency_minimum,
                         frequency_maximum=frequency_maximum,
+                        hrss_prior=hrss_prior,
                     )
                 )
                 previous_hrss_name = f"{prefix}hrss"
@@ -710,15 +718,22 @@ def _sine_gaussian_prior_lines(
     upper_bound_name: str | None,
     frequency_minimum: float,
     frequency_maximum: float,
+    hrss_prior: str,
 ) -> list[str]:
     if upper_bound_name is None:
+        prior_class = "Uniform" if hrss_prior == "uniform" else "LogUniform"
         hrss_line = (
-            f"{prefix}hrss = LogUniform(name='{prefix}hrss', "
+            f"{prefix}hrss = {prior_class}(name='{prefix}hrss', "
             f"minimum={SINE_GAUSSIAN_HRSS_BOUNDS[0]}, maximum={SINE_GAUSSIAN_HRSS_BOUNDS[1]})"
         )
     else:
+        prior_class = (
+            "ConditionalUpperBoundedUniform"
+            if hrss_prior == "uniform"
+            else "ConditionalUpperBoundedLogUniform"
+        )
         hrss_line = (
-            f"{prefix}hrss = bilby.gw.prior.ConditionalUpperBoundedLogUniform("
+            f"{prefix}hrss = bilby.gw.prior.{prior_class}("
             f"name='{prefix}hrss', minimum={SINE_GAUSSIAN_HRSS_BOUNDS[0]}, "
             f"maximum={SINE_GAUSSIAN_HRSS_BOUNDS[1]}, "
             f"upper_bound_name='{upper_bound_name}')"

@@ -33,6 +33,9 @@ run `make publish` on CIT, or `make publish CIT=false` elsewhere, in
 `Cluster_runs_and_utils/container_creation`; the launcher selects the current
 Git branch from `container_images.json`. The OSDF URL remains readable from
 worldwide IGWN execution sites even though its namespace contains `/cit/`.
+On CIT, run `htgettoken -a vault.ligo.org -i igwn` before submitting and
+complete browser approval if prompted. The saved refresh token lets HTCondor
+renew the credential used to fetch the container from OSDF.
 Publish and register a new official image before production submissions. Use
 `--no-container` only for local testing.
 
@@ -50,6 +53,63 @@ the ini/prior files. The templates use `maxmcmc=5000`; the commands below
 set this explicitly with `--maxmcmc "$MAXMCMC"`. Run and web outputs are written
 below `$HOME/public_html/GW231123/Runs` by default, with each summary in
 `<run-name>/web`.
+
+Before submitting a copied or renamed workflow, compare the PESummary
+`--webdir` in the DAG with `transfer_output_files` in the page submit file.
+Both paths must point to the same worker directory. Include the full run
+suffix, such as `_A_parallel_bilby24`, in both. Otherwise PESummary can
+finish successfully and HTCondor will hold the job during output transfer.
+
+For a CBC-only injection recovered with the transdimensional 0, 1 or 2 SG
+model, set `n_sg=0` in the injection metadata before computing per-detector
+likelihoods. Keep the sampled `n_sg` values free. Test the injection and one
+sample from each populated model through posterior conversion. If conversion
+fails after sampling, preserve the intermediate HDF5 file and retry conversion
+from its saved samples. Check that the samples and evidence are unchanged.
+
+#### Recovering a PESummary page from a completed run
+
+Before using a merge, check every chain named in the DAG's merge arguments.
+An MPI worker can abort after creating an empty HDF5 file. Older versions
+of `bilby_result --merge` warn about unreadable inputs and can still write
+a result from the surviving chains. Check the explicit input paths in the
+run's Bilby environment. For example, for three chains, set `result_dir`
+and `analysis_label` to match the DAG and run:
+
+```bash
+merge_inputs=("$result_dir/${analysis_label}_par"{0,1,2}"_result.hdf5")
+python -c 'import sys; from bilby.core.result import read_in_result_list; read_in_result_list(sys.argv[1:], invalid="error")' "${merge_inputs[@]}"
+```
+
+Use the indices configured for that run. If the check fails, label any
+page made from a surviving chain with its chain index. Use the verified
+merged HDF5 for a complete run. Retry only the
+PESummary node. Use a short `--labels` value since PESummary repeats it in
+HTML filenames.
+
+- For `--NRSur_fits`, transfer both `NRSur7dq4_v1.0.h5` and
+  `NRSur7dq4Remnant_v1.0.h5`. Set `LAL_DATA_PATH` to their directory as
+  seen by the worker. Pass the transferred PSD and calibration files to
+  `--psd` and `--calibration` using their worker paths.
+- If an older reader raises a complex-versus-float error in the redshift
+  conversion, check the complex matched-filter SNRs in
+  `injection_parameters`. In a copy for PESummary, store the real part at the
+  original key, the magnitude at `<key>_abs`, and the phase in radians at
+  `<key>_angle`. Check that magnitude and phase reconstruct each original SNR
+  and that every posterior column and the log Bayes factor match the Bilby file.
+- For a SEOBNRv5PHM page, older PESummary versions can fail during
+  `--NRSur_fits` when looking up the approximant in LALSimulation. To show
+  the sampled posterior without recalculating remnant properties, remove
+  that flag and the two spin-evolution flags and add `--disable_remnant`.
+- For an SG injection, the reader can also fail with `must be real number,
+  not dict`. Compare each element of `injection_parameters/sine_gaussian_parameters/content/<i>`
+  with the scalar injection fields `sine_gaussian_<i>_<parameter>`. If every
+  injected value is present and equal, remove the nested group from the
+  PESummary copy. Load the copy with the page's container and verify the
+  posterior sample count before resubmitting.
+- For CBC + SG pages, if `multipole_snr` fails reading the PSD's `delta_f`,
+  omit `--calculate_multipole_snr` from the page retry. The detector, CBC,
+  and SG SNRs computed during sampling are available in the result.
 
 The generated recovery configs use `nlive=2000` for the baseline CBC run.
 Coherent and incoherent configurations use `nlive=2500` for one recovered SG
@@ -147,6 +207,39 @@ GW231123 NRsur + 2 SG in L1 (incoherent):
 ```
 python "$REAL" --event GW231123 --likelihood gaussian --num-sine-gaussians 2 --sine-gaussian-mode incoherent --incoherent-detectors L1 --maxmcmc "$MAXMCMC"
 ```
+
+## Completed GW231123 L1 incoherent SG convergence check (2026-11-13)
+
+The original `gaussian_sg_incoherent_L1x1` run and its independent
+`gaussian_sg_incoherent_L1x1_extra` run each supplied three finished
+`par0`–`par2` chains. Both used the same data, prior, model, `nlive=2500`,
+and `maxmcmc=5000`. The extra run set `sampling-seed=20261101`; the original
+used the default seed. The extra run's merged log Bayes factor against noise
+is 179.81578144826926.
+
+A separate six-chain result was produced with `bilby_result --merge` using the
+six `*_par?_result.hdf5` inputs and the original Bilby container
+(`bilby=0.1.0.dev5608+ga8b49d109`). It contains 113,997 posterior samples;
+log evidence is 713945.4011870716, and log Bayes factor against noise is
+179.82323072466534. This is the official L1-only incoherent-SG result used in
+the GW231123 manuscript table, Figure 7 and the Bayes-factor/posterior atlas.
+The official Bilby merged result was published on CIT on 15 November 2026:
+
+```
+/home/gregorio.carullo/public_html/GW231123/sine_gaussians/Runs_new_priors/gaussian_sg_incoherent_L1x1_6chains/result/GW231123_t_Student_gaussian_sg_incoherent_L1x1_6chains_result.hdf5
+```
+
+The published file is byte-identical to the original six-chain merge, with
+verified SHA-256
+`83962a78fbda1569ddbe4c3f1ac4dbc171fa3b862e5a526c04bdd22335d72cfd`.
+The per-chain high-amplitude SG fractions (defined by
+`log10(sine_gaussian_0_L1_hrss) > -22.9`) are 3.1%, 52.4%, 3.0%, 32.9%, 2.4%,
+and 14.5% for original par0–2 and extra par0–2, respectively. These mode
+weights have not converged, so the paper explicitly flags the convergence
+limitation. The nine-panel appendix comparison is
+`Figures/Results/Fig 14_convergence_incoherent_L1x1_6chains.pdf` in the
+manuscript repository; the bottom row shows the original three-chain merge,
+the extra three-chain merge, and the official six-chain merge.
 
 ## SG-only runs (no CBC)
 

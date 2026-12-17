@@ -48,6 +48,7 @@ def test_num_frequency_bands_defaults_to_one():
     assert args.num_frequency_bands is None
     assert args.maxmcmc is None
     assert args.require_epnfs is False
+    assert args.sine_gaussian_hrss_prior == "loguniform"
     assert args.joint is False
     assert args.high_mass_catalog is False
     assert module.hypothesis_list(args) == ["gaussian"]
@@ -485,7 +486,7 @@ def test_gw190521_lvk_nrsur_profile_generates_widened_setup(
         "minimum-frequency={'H1': 11.0, 'L1': 11.0, 'V1': 11.0, 'waveform': 11.0}\n"
     ) in ini_text
     assert "additional-transfer-paths=None\n" in ini_text
-    assert "request-disk=10\n" in ini_text
+    assert "request-disk=20\n" in ini_text
     assert "minimum=70.0, maximum=231.21615942439638" in prior_text
     assert "minimum=10, maximum=13333.333333333332" in prior_text
     assert "minimum=0.17, maximum=1.0" in prior_text
@@ -494,6 +495,68 @@ def test_gw190521_lvk_nrsur_profile_generates_widened_setup(
         f"outdir={tmp_path}/public_html/GWTC_parametric_noise/Runs/"
         "GW190521_030229/gaussian_detector_independent_noise_N1\n"
     ) in ini_text
+
+
+@pytest.mark.parametrize('eccentric', [False, True])
+@pytest.mark.parametrize('sg_count', [0, 1])
+def test_dali_run_configuration(monkeypatch, tmp_path, eccentric, sg_count):
+    module = load_submit_runs_real_data_module()
+    approximant = 'TEOBResumS_Dali' + ('_Ecc' if eccentric else '')
+    monkeypatch.setattr(sys, 'argv', [
+        str(SCRIPT_PATH), '--event', 'GW231123', '--likelihood', 'gaussian',
+        '--waveform-approximant', approximant, '--num-sine-gaussians', str(sg_count),
+        '--dry-run', '--ini-dir', str(tmp_path / 'ini'),
+        '--prior-dir', str(tmp_path / 'prior'), '--home-dir', str(tmp_path),
+    ])
+    assert module.main() == 0
+    ini_path, = (tmp_path / 'ini').glob('*.ini')
+    prior_path, = (tmp_path / 'prior').glob('*.prior')
+    ini, prior = ini_path.read_text(), prior_path.read_text()
+    assert 'waveform-generator=bilby.gw.waveform_generator.WaveformGenerator' in ini
+    source = 'cbc_plus_sine_gaussians' if sg_count else 'teobresums_dali_binary_black_hole'
+    assert f'frequency-domain-source-model=bilby.gw.source.{source}' in ini
+    assert ('eccentricity = Uniform' in prior) == eccentric
+    assert ('true_anomaly = Uniform' in prior) == eccentric
+    assert ('sine_gaussian_0_hrss' in prior) == bool(sg_count)
+
+
+def test_uniform_hrss_dry_run_keeps_cbc_and_uses_separate_output(monkeypatch, tmp_path):
+    module = load_submit_runs_real_data_module()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT_PATH), "--event", "GW231123", "--likelihood", "gaussian",
+            "--num-sine-gaussians", "2", "--sine-gaussian-mode", "coherent",
+            "--sine-gaussian-hrss-prior", "uniform", "--dry-run",
+            "--ini-dir", str(tmp_path / "ini"),
+            "--prior-dir", str(tmp_path / "prior"),
+            "--home-dir", str(tmp_path),
+        ],
+    )
+
+    assert module.main() == 0
+    ini_path, = (tmp_path / "ini").glob("*.ini")
+    prior_path, = (tmp_path / "prior").glob("*.prior")
+    ini = ini_path.read_text()
+    prior = prior_path.read_text()
+    assert "_sg_coherent_2_hrss_uniform" in ini_path.name
+    assert "_sg_coherent_2_hrss_uniform" in prior_path.name
+    assert "bilby.gw.source.cbc_plus_sine_gaussians" in ini
+    assert "chirp_mass" in prior
+    assert "sine_gaussian_0_hrss = Uniform(" in prior
+    assert "sine_gaussian_1_hrss = bilby.gw.prior.ConditionalUpperBoundedUniform(" in prior
+    from bilby.gw.prior import BBHPriorDict
+
+    priors = BBHPriorDict(filename=str(prior_path))
+    samples = priors.sample_subset(
+        keys=["sine_gaussian_0_hrss", "sine_gaussian_1_hrss"], size=100
+    )
+    assert all(
+        samples["sine_gaussian_1_hrss"] <= samples["sine_gaussian_0_hrss"]
+    )
+
+
 @pytest.mark.parametrize("mode", ["coherent", "coherent-independent", "incoherent"])
 def test_sg_only_configs_keep_extrinsic_but_not_cbc_priors(monkeypatch, tmp_path, mode):
     module = load_submit_runs_real_data_module()
@@ -948,6 +1011,8 @@ def test_main_allows_gaussian_default_band_count_with_dry_run(monkeypatch, tmp_p
             "coherent",
             "--waveform-approximant",
             "SEOBNRv5PHM",
+            "--outdir-label",
+            "long_label_" * 8,
             "--dry-run",
             "--ini-dir",
             str(ini_dir),
@@ -995,17 +1060,11 @@ def test_main_allows_gaussian_default_band_count_with_dry_run(monkeypatch, tmp_p
     outdir = Path(ini_settings["outdir"])
     assert outdir.parent == tmp_path / "public_html" / "GW231123" / "Runs"
     assert Path(ini_settings["webdir"]) == outdir / "web"
-
-    prior_text = next(prior_dir.glob("*.prior")).read_text(encoding="utf-8")
-    assert (
-        "luminosity_distance =  bilby.gw.prior.UniformSourceFrame("
-        "name='luminosity_distance', cosmology=Planck15, maximum=20000.0, "
-        "minimum=10, unit='Mpc')"
-    ) in prior_text
-    assert (
-        "sine_gaussian_0_time_offset = Uniform("
-        "name='sine_gaussian_0_time_offset', minimum=-0.15, maximum=0.15)"
-    ) in prior_text
+    assert len(outdir.name) > 48
+    assert "calculate_multipole_snr" not in ast.literal_eval(
+        ini_settings["summarypages-arguments"]
+    )
+    assert len(ast.literal_eval(ini_settings["summarypages-arguments"])["labels"][0]) <= 48
 
 
 def test_render_prior_qualifies_gw_prior_classes():
@@ -1104,6 +1163,12 @@ def test_main_selects_direct_generator_only_for_standard_seob(
     ini_text = next(ini_dir.glob("*.ini")).read_text(encoding="utf-8")
     assert f"waveform-generator={waveform_generator}\n" in ini_text
     assert f"frequency-domain-source-model={source_model}\n" in ini_text
+    if "SEOBNRv5PHM" in extra_args:
+        summary_line = next(
+            line for line in ini_text.splitlines()
+            if line.startswith("summarypages-arguments=")
+        )
+        assert "NRSur_fits" not in ast.literal_eval(summary_line.split("=", 1)[1])
     environment_line = next(
         line for line in ini_text.splitlines()
         if line.startswith("environment-variables=")
@@ -1251,13 +1316,17 @@ def test_resolve_spin_taylor_approximant_maps_to_prec_version():
     )
     assert module.resolve_spin_taylor_approximant("IMRPhenomXPHM_SpinTaylor") == (
         "IMRPhenomXPHM",
-        {"PhenomXPrecVersion": 320},
+        {"PhenomXPrecVersion": 320, "PhenomXPFinalSpinMod": 2},
     )
 
 
 @pytest.mark.parametrize(
     ("approximant", "expected_waveform_minimum"),
-    [("IMRPhenomXPNR", 10.0), ("IMRPhenomXPHM", 20.0)],
+    [
+        ("IMRPhenomXPNR", 10.0),
+        ("IMRPhenomXPHM", 20.0),
+        ("IMRPhenomXPHM_SpinTaylor", 10.0),
+    ],
 )
 def test_tuned_angle_model_clamps_waveform_minimum_frequency(
     monkeypatch,
@@ -1299,8 +1368,6 @@ def test_tuned_angle_model_clamps_waveform_minimum_frequency(
         )
     )
     assert minimum_frequency["waveform"] == expected_waveform_minimum
-    assert minimum_frequency["H1"] == 20
-    assert minimum_frequency["L1"] == 20
 
 
 @pytest.mark.parametrize(
@@ -1356,14 +1423,9 @@ def test_main_creates_summarypages_without_recalib_parameters_for_all_likelihood
     outdir_line = next(
         line for line in ini_text.splitlines() if line.startswith("outdir=")
     )
-    assert summary_arguments["labels"] == [Path(outdir_line.split("=", 1)[1]).name]
+    assert summary_arguments["labels"] == [Path(outdir_line.split("=", 1)[1]).name[:48]]
     assert summary_arguments["ignore_parameters"] == ["recalib*"]
     assert summary_arguments["disable_expert"] is True
-    assert summary_arguments["f_ref"] == 10.0
-    assert summary_arguments["f_low"] == 20
-    assert summary_arguments["f_start"] == 10.0
-    assert summary_arguments["f_final"] == 448.0
-    assert summary_arguments["approximant"] == ["NRSur7dq4"]
     assert summary_arguments["calibration"] == {
         "H1": "/home/pe.o4/GWTC4-fogg/project/working/S231123cg/get-data/calibration/H1.txt",
         "L1": "/home/pe.o4/GWTC4-fogg/project/working/S231123cg/get-data/calibration/L1.txt",

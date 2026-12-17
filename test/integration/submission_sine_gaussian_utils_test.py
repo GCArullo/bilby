@@ -41,45 +41,34 @@ def replace_line(text: str, key: str, value: str) -> str:
     raise ValueError(f"Unable to find config key {key!r}")
 
 
-def test_effective_nlive_uses_runbook_sine_gaussian_schedule():
+@pytest.mark.parametrize(
+    ("total_components", "mode", "uplift_names"),
+    [
+        (0, "none", []),
+        (1, "coherent", ["ONE"]),
+        (1, "incoherent", ["ONE"]),
+        (2, "coherent", ["MULTI"]),
+        (3, "incoherent", ["MULTI"]),
+        (1, "coherent-independent", ["ONE", "COHERENT_INDEPENDENT"]),
+        (3, "coherent-independent", ["MULTI", "COHERENT_INDEPENDENT"]),
+    ],
+)
+def test_effective_nlive_adds_sine_gaussian_uplifts(
+    total_components, mode, uplift_names
+):
     module = load_submission_sine_gaussian_utils_module()
-
-    baseline = module.SineGaussianConfiguration()
-    coherent_1 = module.SineGaussianConfiguration(total_components=1, mode="coherent")
-    incoherent_1 = module.SineGaussianConfiguration(
-        total_components=1,
-        mode="incoherent",
-        detector_counts=(("H1", 1),),
+    uplifts = dict(
+        ONE=module.NLIVE_ONE_SINE_GAUSSIAN_UPLIFT,
+        MULTI=module.NLIVE_MULTI_SINE_GAUSSIAN_UPLIFT,
+        COHERENT_INDEPENDENT=module.NLIVE_COHERENT_INDEPENDENT_UPLIFT,
     )
-    coherent_2 = module.SineGaussianConfiguration(total_components=2, mode="coherent")
-    coherent_3 = module.SineGaussianConfiguration(total_components=3, mode="coherent")
-    independent_1 = module.SineGaussianConfiguration(
-        total_components=1,
-        mode="coherent-independent",
-    )
-    independent_2 = module.SineGaussianConfiguration(
-        total_components=2,
-        mode="coherent-independent",
-    )
-    independent_3 = module.SineGaussianConfiguration(
-        total_components=3,
-        mode="coherent-independent",
-    )
-    incoherent_h1_l1 = module.SineGaussianConfiguration(
-        total_components=2,
-        mode="incoherent",
-        detector_counts=(("H1", 1), ("L1", 1)),
+    config = module.SineGaussianConfiguration(
+        total_components=total_components, mode=mode
     )
 
-    assert module.effective_nlive(2000, baseline) == 2000
-    assert module.effective_nlive(2000, coherent_1) == 2500
-    assert module.effective_nlive(2000, incoherent_1) == 2500
-    assert module.effective_nlive(2000, coherent_2) == 3000
-    assert module.effective_nlive(2000, coherent_3) == 3000
-    assert module.effective_nlive(2000, independent_1) == 3000
-    assert module.effective_nlive(2000, independent_2) == 3500
-    assert module.effective_nlive(2000, independent_3) == 3500
-    assert module.effective_nlive(2000, incoherent_h1_l1) == 3000
+    assert module.effective_nlive(2000, config) == 2000 + sum(
+        uplifts[name] for name in uplift_names
+    )
 
 
 def test_sine_gaussian_submission_settings_disable_distance_and_generation():
@@ -209,3 +198,38 @@ def test_independently_localized_coherent_configuration_and_priors():
     assert "independent_sine_gaussian_dec = Cosine(" in prior
     assert "independent_sine_gaussian_psi = Uniform(" in prior
     assert "independent_sine_gaussian_0_hrss = LogUniform(" in prior
+
+
+@pytest.mark.parametrize(
+    ("mode", "detector_counts", "first", "second"),
+    [
+        ("coherent", (), "sine_gaussian_0_", "sine_gaussian_1_"),
+        (
+            "coherent-independent", (),
+            "independent_sine_gaussian_0_", "independent_sine_gaussian_1_",
+        ),
+        (
+            "incoherent", (("H1", 2),),
+            "sine_gaussian_0_H1_", "sine_gaussian_1_H1_",
+        ),
+    ],
+)
+def test_uniform_hrss_priors_preserve_component_ordering(
+    mode, detector_counts, first, second
+):
+    module = load_submission_sine_gaussian_utils_module()
+    config = module.SineGaussianConfiguration(
+        total_components=2, mode=mode, detector_counts=detector_counts
+    )
+
+    prior = module.build_sine_gaussian_prior_block(
+        config, minimum_frequency=20, maximum_frequency=448, hrss_prior="uniform"
+    )
+
+    assert f"{first}hrss = Uniform(name='{first}hrss'," in prior
+    assert (
+        f"{second}hrss = bilby.gw.prior.ConditionalUpperBoundedUniform("
+        f"name='{second}hrss', minimum=1e-24, maximum=1e-20, "
+        f"upper_bound_name='{first}hrss')"
+    ) in prior
+    assert "LogUniform" not in prior

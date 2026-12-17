@@ -25,19 +25,25 @@ def parse(parser, *args):
     return options, unknown
 
 
-def build(mode):
+def analysis_input(config, injection_parameters=None):
     parser = main.create_main_parser()
-    args, unknown = parse(parser, str(HERE / f"{mode}.ini"))
+    args, unknown = parse(parser, str(config))
     run = main.MainInput(args, unknown)
-    main.write_complete_config_file(parser, args, run)
     ini = run.complete_ini_file
+    # A restarted Condor job already has its complete config and sampler checkpoint.
+    if not Path(ini).exists():
+        main.write_complete_config_file(parser, args, run)
     generation = data_generation.DataGenerationInput(*parse(data_generation.create_generation_parser(), ini))
+    generation.meta_data["injection_parameters"] = injection_parameters
     generation.save_data_dump()
     dump = data_generation.DataDump.get_filename(generation.data_directory, generation.label)
-    analysis = data_analysis.DataAnalysisInput(
+    return data_analysis.DataAnalysisInput(
         *parse(data_analysis.create_analysis_parser(), ini, "--data-dump-file", dump)
     )
-    return analysis.get_likelihood_and_priors()
+
+
+def build(mode):
+    return analysis_input(HERE / f"{mode}.ini").get_likelihood_and_priors()
 
 
 def proposals(priors):

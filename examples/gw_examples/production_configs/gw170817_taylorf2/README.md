@@ -7,6 +7,9 @@ second removes all dependence on the marked strain samples. Comparing
 the recovered chirp mass, mass ratio and tidal deformability tests how
 much the treatment of Livingston matters.
 
+For the matched simulation and the 17 CIT recoveries, see the
+[GW170817 injection runbook](../../data_examples/Cluster_runs_and_utils/Special_events_configs/runbooks/gw170817_taylorf2_injection.md).
+
 ## Run locally
 
 The tests used `bilby_greg` on TD (d917d497 plus the local windowed

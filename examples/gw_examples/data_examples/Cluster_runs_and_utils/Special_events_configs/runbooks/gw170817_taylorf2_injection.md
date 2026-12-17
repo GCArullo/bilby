@@ -1,0 +1,87 @@
+# GW170817 TaylorF2 injection on CIT
+
+All 17 runs use the same three strain files. Follow the [event setup](../../../../production_configs/gw170817_taylorf2/README.md)
+for the TaylorF2 phase convention, the fixed sky position and the heterodyned
+likelihood. The analysis covers 128 s from GPS 1187008756 at 4096 Hz.
+The template starts at 23 Hz and ends at the proposed ISCO.
+
+## What was injected
+
+* [injection.json](../../../../production_configs/gw170817_taylorf2/injection.json)
+  contains the BNS parameters of the highest joint likelihood sample saved
+  in our 40-live-point, real-data hyperbolic pilot with a ±0.25 s L1 window.
+  This estimates the maximum within that run. The noise parameters are discarded.
+  The sample is row 1336 of 1337 nested samples, counting from zero, in
+  `GW170817_TaylorF2_hyperbolic_result.hdf5` (SHA256
+  `c997163d70c6468be0ad234c38497b8fad708687c56129fe2dc217923e248fad`).
+* Generate the BNS on the full Fourier grid and project it into H1, L1 and V1.
+  Independent Gaussian draws from seed 170817 are coloured using the inverse
+  of the analysis whitener with the [GWTC-1 PSDs](https://dcc.ligo.org/LIGO-P1900011/public).
+  Below 23 Hz the PSD is ten times the largest in-band value in each detector.
+  This keeps the time-domain covariance invertible.
+* Only L1 receives the full median [BayesWave glitch](https://dcc.ligo.org/LIGO-T1700406/public)
+  at its original time and amplitude. Check that subtracting the released
+  glitch channel reproduces the cleaned strain before resampling. Keep the
+  tails outside each window. The BNS optimal SNRs are 19.15, 26.20 and 2.96
+  in H1, L1 and V1. The L1 glitch alone has whitened norm 708.93.
+
+## Recovery
+
+The control uses unit variance throughout. Its auxiliary L1 partition cancels
+in the Gaussian likelihood. For each other row run all four L1 half-widths
+(250, 500, 750, 1000 ms), centred at GPS 1187008881.389. H1 and V1 always
+use the stationary Gaussian likelihood.
+
+| Run prefix | Treatment inside the L1 window |
+| --- | --- |
+| `gaussian` | Fit one common standard deviation to the whitened residuals. |
+| `hyperbolic` | Fit one shared pair of hyperbolic parameters α and δ. |
+| `excise_before_whitening` | Marginalise the original strain samples by Gaussian inpainting of the residual. |
+| `excise_after_whitening` | Omit the whitened residual samples. Glitch power can leak across the edges. |
+
+Dynesty uses 1024 live points, eight CPUs, acceptance walks with 30 accepted
+steps and a stopping threshold of 0.1 in log evidence. Each worker verifies
+the input checksums. Bilby Pipe reads the pre-injected strain with
+`injection = False` to avoid adding the signal twice. The result records
+the injected BNS parameters.
+
+## Reproduce
+
+Use the TD Bilby branch and bilby_pipe_greg at 6a96344. Stage in a fresh
+directory on shared storage. The original campaign used
+`TaylorF2_injection_20261217` and copied the generated data bundle to CIT.
+The first block can also run locally. Save the large downloads in scratch.
+
+```bash
+CFG=$(git rev-parse --show-toplevel)/examples/gw_examples/production_configs/gw170817_taylorf2
+OUT=$HOME/public_html/GWTC_parametric_noise/Runs/GW170817/TaylorF2_injection_$(date +%Y%m%d_%H%M%S)
+scratch=$(mktemp -d "$HOME/AI_tmp_files/gw170817.XXXXXXXX")
+frame=L-L1_CLEANED_HOFT_C02_T1700406_v3-1187008667-4096.gwf
+curl -fL "https://dcc.ligo.org/public/0144/T1700406/003/$frame" -o "$scratch/$frame"
+curl -fL https://dcc.ligo.org/public/0158/P1900011/001/GWTC1_GW170817_PSDs.dat -o "$scratch/psd.dat"
+python "$CFG/prepare_injection.py" "$OUT/data" "$scratch/$frame" "$scratch/psd.dat"
+```
+
+On CIT, use the environment that the workers will run in. Staging records
+the absolute Python executable and copies the analysis code into the campaign.
+The check compares the fast and full-grid log likelihood at the injection.
+The stationary check also reconstructs the Gaussian draws.
+
+```bash
+export PATH="$HOME/envs/bilby_TD_170817/bin:$PATH"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python "$CFG/submit_injection.py" "$OUT"
+check=$(mktemp -d "$HOME/AI_tmp_files/gw170817_check.XXXXXXXX")
+ln -s "$OUT/data" "$check/data"
+cp "$OUT/stationary/config.ini" "$check/"
+(cd "$check" && python "$OUT/source/run_injection.py" --check)
+cd "$OUT/submit"
+condor_submit_dag -batch-name GW170817_TaylorF2_TD injection.dag
+```
+
+Logs are under `submit/logs`. Results go to
+`<tag>/outdir/result/GW170817_injection_<tag>_result.hdf5`.
+Compare posterior offsets and widths against the injection, especially for
+chirp mass, mass ratio and tidal deformability. Excision changes the observed
+data, so a raw evidence difference across masks has no direct Bayes-factor
+interpretation. One noise draw alone cannot establish ensemble bias.

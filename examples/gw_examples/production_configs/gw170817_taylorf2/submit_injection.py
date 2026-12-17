@@ -1,0 +1,87 @@
+"""Stage the 17 matched GW170817 analyses for the CIT shared filesystem."""
+
+import argparse
+import getpass
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+
+HERE = Path(__file__).resolve().parent
+MODES = ("gaussian", "hyperbolic", "excise_before_whitening", "excise_after_whitening")
+WIDTHS = (250, 500, 750, 1000)  # ms on each side
+
+
+def config(mode, width, tag):
+    # For a stationary Gaussian the window is just a partition with unit variance.
+    stationary = mode == "stationary"
+    source = "excise_after_whitening" if stationary else mode
+    text = (HERE / f"{source}.ini").read_text()
+    lo, hi = 125.389 - width / 1000, 125.389 + width / 1000
+    treatment = "gaussian, sigma: 1.0, infer_sigma: False" if stationary else mode
+    if mode == "gaussian":
+        treatment += ", infer_sigma: True"
+    args = f"{{time_window: {{L1: [{lo:.3f}, {hi:.3f}]}}, window_mode: {treatment}}}"
+    for key, value in (("label", f"GW170817_injection_{tag}"), ("outdir", "outdir"),
+                       ("extra-likelihood-kwargs", args)):
+        text, count = re.subn(rf"^{key} = .*", f"{key} = {value}", text, flags=re.M)
+        if count != 1:
+            raise ValueError(f"Expected exactly one {key}")
+    text = re.sub(r"^# .*\n", "", text, flags=re.M)
+    return "# Pre-injected strain. The Condor worker runs Bilby Pipe locally.\n" + text
+
+
+def stage(base):
+    manifest = json.loads((base / "data/manifest.json").read_text())
+    if manifest["injection"] != json.loads((HERE / "injection.json").read_text()):
+        raise ValueError("Wrong injection parameters")
+    source = base / "source"
+    source.mkdir()
+    for filename in ("gw170817_source.py", "gw170817_fast.py", "verify.py", "prepare_injection.py",
+                     "prepare_data.py", "run_injection.py", "injection.json"):
+        shutil.copy2(HERE / filename, source)
+    submit = base / "submit"
+    submit.mkdir()
+    (submit / "logs").mkdir()
+    cases = [("stationary", 250, "stationary")]
+    cases.extend((mode, width, f"{mode}_{width}ms") for width in WIDTHS for mode in MODES)
+    lines = []
+    for mode, width, tag in cases:
+        job = base / tag
+        job.mkdir()
+        (job / "data").symlink_to("../data", target_is_directory=True)
+        (job / "config.ini").write_text(config(mode, width, tag))
+        memory = 16384 if mode == "excise_before_whitening" else 8192
+        lines.extend([f"JOB {tag} sample.sub", f'VARS {tag} tag="{tag}" mem="{memory}"'])
+    (submit / "injection.dag").write_text("\n".join(lines) + "\n")
+    # Each worker uses the same immutable data bundle and its own checkpoint directory.
+    (submit / "sample.sub").write_text(f"""universe = vanilla
+executable = {sys.executable}
+arguments = -B -u {source}/run_injection.py
+initialdir = {base}/$(tag)
+should_transfer_files = NO
+request_cpus = 8
+request_memory = $(mem)MB
+request_disk = 2048MB
+accounting_group = ligo.dev.o4.cbc.pe.bilby
+accounting_group_user = {getpass.getuser()}
++POOLS = "CIT"
+requirements = (TARGET.POOL_NAME =?= "CIT") && (TARGET.FileSystemDomain =?= "ligo")
+environment = "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 MPLBACKEND=Agg"
+getenv = PATH,LD_LIBRARY_PATH,LAL_DATA_PATH
+notification = Never
+log = {submit}/logs/$(tag).events
+output = {submit}/logs/$(tag).$(Cluster).out
+error = {submit}/logs/$(tag).$(Cluster).err
+kill_sig = SIGTERM
+on_exit_remove = (ExitBySignal || ExitCode != 77)
+queue
+""")
+    print(f"Staged {len(cases)} recoveries. Submit injection.dag from {submit}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("campaign", type=Path)
+    stage(parser.parse_args().campaign.resolve())

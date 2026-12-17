@@ -58,6 +58,10 @@ def strain(ifo):
         raw = x[(begin - pad) * 16384:(begin + DURATION + pad) * 16384]
     if len(raw) != (DURATION + 2 * pad) * 16384 or not np.isfinite(raw).all():
         raise ValueError(f"Missing data in {ifo}")
+    return resample(ifo, raw, pad)
+
+
+def resample(ifo, raw, pad):
     ts = lal.CreateREAL8TimeSeries(ifo, START - pad, 0, 1 / 16384, lal.StrainUnit, len(raw))
     ts.data.data[:] = raw
     lal.ResampleREAL8TimeSeries(ts, 1 / RATE)
@@ -66,19 +70,23 @@ def strain(ifo):
     return y * tukey(len(y), alpha=1 / DURATION)
 
 
-if __name__ == "__main__":
-    Path("data").mkdir(exist_ok=True)
-    spectrum = np.loadtxt(fetch(PSD, "PSD"))
+def write_psds(spectrum, directory):
     freq = np.arange(23 * DURATION, RATE * DURATION // 2) / DURATION
     np.testing.assert_allclose(spectrum[:, 0], freq, atol=6e-7, rtol=0)
     for column, ifo in enumerate(("H1", "L1", "V1"), 1):
-        y = strain(ifo)
         p = spectrum[:, column]
         if not np.all(np.isfinite(p) & (p > 0)):
             raise ValueError(f"Invalid {ifo} PSD")
         # The release stops one bin short of Nyquist.
         grid = np.column_stack((np.r_[freq, RATE / 2], np.r_[p, p[-1]]))
-        np.savetxt(f"data/{ifo}_psd.txt", grid, fmt=["%.8f", "%.10e"])
+        np.savetxt(directory / f"{ifo}_psd.txt", grid, fmt=["%.8f", "%.10e"])
+
+
+if __name__ == "__main__":
+    Path("data").mkdir(exist_ok=True)
+    write_psds(np.loadtxt(fetch(PSD, "PSD")), Path("data"))
+    for ifo in ("H1", "L1", "V1"):
+        y = strain(ifo)
         TimeSeries(y, sample_rate=RATE, t0=START, name=ifo).write(
             f"data/{ifo}.hdf5", format="hdf5", overwrite=True
         )

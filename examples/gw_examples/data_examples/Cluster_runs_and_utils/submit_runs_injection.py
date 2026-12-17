@@ -1484,12 +1484,14 @@ def maximum_frequency_for_pesummary(maximum_frequency):
 def build_pesummary_arguments(
     template_settings: dict[str, object],
     *,
+    page_label: str,
     psd_paths: dict[str, str],
 ) -> dict[str, object]:
     arguments = dict(DEFAULT_PESUMMARY_ARGUMENTS)
     f_low = minimum_frequency_for_pesummary(template_settings["minimum_frequency"])
     f_ref = template_settings["reference_frequency"]
     arguments.update(
+        labels=[page_label],
         f_low=f_low,
         f_start=f_ref,
         f_ref=f_ref,
@@ -1561,7 +1563,11 @@ def render_ini(
     rendered = replace_line(
         rendered,
         "summarypages-arguments",
-        repr(build_pesummary_arguments(template_settings, psd_paths=psd_paths)),
+        repr(
+            build_pesummary_arguments(
+                template_settings, page_label=outdir.name[:48], psd_paths=psd_paths
+            )
+        ),
     )
     rendered = replace_line(rendered, "data-dict", format_ini_dict(data_paths))
     if args.frequency_domain_injection:

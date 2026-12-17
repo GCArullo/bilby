@@ -400,6 +400,8 @@ def test_main_creates_summarypages_without_recalib_parameters_by_default(
             str(base_dir),
             "--injection-noise",
             "gaussian",
+            "--outdir-label",
+            "NRSur_coherent1_uniform_explicit_paper_sampler",
         ],
     )
 
@@ -412,6 +414,9 @@ def test_main_creates_summarypages_without_recalib_parameters_by_default(
     )
     summary_arguments = ast.literal_eval(summary_line.split("=", 1)[1])
     assert "create-summary=True\n" in gaussian_ini
+    run_directory = next((base_dir / "Runs").iterdir()).name
+    assert len(run_directory) > 48
+    assert summary_arguments["labels"] == [run_directory[:48]]
     assert summary_arguments["ignore_parameters"] == ["recalib*"]
     assert summary_arguments["disable_interactive"] is True
     assert "calibration" not in summary_arguments

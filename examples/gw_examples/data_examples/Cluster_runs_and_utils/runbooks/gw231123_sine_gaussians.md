@@ -66,6 +66,27 @@ sample from each populated model through posterior conversion. If conversion
 fails after sampling, preserve the intermediate HDF5 file and retry conversion
 from its saved samples. Check that the samples and evidence are unchanged.
 
+#### Resuming a CPNest chain after worker scratch failures
+
+If CIT holds a chain at the shadow-start limit, check its event log and
+`NumVacatesByReasonPreExecution`. Repeated `Failed to create LV for scratch dir`
+events occur before CPNest starts. The strong-amplitude chain had an 18 GB
+checkpoint and used about 405 GiB of RAM on its last execution.
+
+Copy the chain's complete checkpoint directory from the job spool before
+replacing the held node. Verify the copy against the source, then load
+`nested_sampler_resume.pkl` and every `sampler_<i>.pkl` in the original
+CPNest environment. Record the saved iteration and live-point count.
+
+For a checkpoint this large, use a CIT shared-filesystem job. Bind a writable
+copy of the checkpoint at CPNest's original output path inside the pinned
+image. Keep the existing analysis arguments, seed and result path. Size the
+memory request from the job's measured usage and request local disk for the
+remaining scratch files. If the DAG has a node retry available, test the
+revised submit file with the node's actual arguments, then retry that node.
+Check the new job ID under the original DAG and confirm CPNest reloads the
+saved state when it starts.
+
 #### Recovering a PESummary page from a completed run
 
 Before using a merge, check every chain named in the DAG's merge arguments.

@@ -87,6 +87,20 @@ revised submit file with the node's actual arguments, then retry that node.
 Check the new job ID under the original DAG and confirm CPNest reloads the
 saved state when it starts.
 
+#### Recovering a Dynesty chain at the shadow-start limit
+
+The submit directory can contain a valid but older `*_resume.pickle`.
+Compare it with the copy in the held job's spool. Back up the newest state
+and open it in the run's pinned Bilby environment. Record the iteration,
+likelihood-call count and live-point count. Keep the existing public copy
+before placing the validated file at the path the analysis reads.
+
+If the event log shows repeated scratch or image-transfer failures, run the
+retry on CIT shared storage with the original image, data and arguments.
+Use the analysis node's DAG retry and check its first sampler log for the
+checkpoint read. A job that has already started can continue from its own
+spool.
+
 #### Recovering a PESummary page from a completed run
 
 Before using a merge, check every chain named in the DAG's merge arguments.

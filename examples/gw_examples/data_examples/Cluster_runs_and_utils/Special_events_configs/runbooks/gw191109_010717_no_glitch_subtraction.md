@@ -156,3 +156,17 @@ python "$REAL" "${COMMON[@]}" --likelihood hyperbolic --no-add-gaussian \
 Band `i` means a different frequency range in each detector in the second run,
 which is the point: the parameters are per detector as well as per band. Both
 `--outdir-label` values replace the one in `COMMON`, so pass them after it.
+
+## Recovering the merged-result plots
+
+The five-band shared-edge run can finish both chains, the merge and
+PESummary while its plotting job is still held. Check that the merged
+HDF5 opens and preserve any existing plots before retrying. If worker
+scratch or image transfers repeatedly fail, use the same plotting command
+and pinned image on CIT shared storage.
+
+The original DAG has no retry for the plot node. After the failed node
+exits, compare the rescue file's `DONE` entries with the original DAG.
+When plotting is the only unfinished node, submit the rescue from the
+original working directory. Check the DAGMan log for the rescue file and
+the new plot job ID.

@@ -146,3 +146,46 @@ def test_cbc_plus_sine_gaussians_rejects_distance_marginalization():
             distance_marginalization=True,
             nu=8.0,
         )
+
+
+def test_joint_distance_hrss_phase_marginalization():
+    from pandas import DataFrame
+    from scipy.special import logsumexp
+    from bilby.gw.likelihood.joint_cbc_sg import (
+        D, H, P, REF, JointCBCSGTransient, angles, generate_joint_parameters,
+    )
+
+    ifos, generator, point = _setup()
+    physical = bilby.core.prior.PriorDict({
+        D: bilby.gw.prior.UniformSourceFrame(minimum=10, maximum=20000, name=D),
+        H: bilby.core.prior.LogUniform(1e-24, 1e-20, name=H),
+        P: bilby.core.prior.Uniform(-np.pi, np.pi, name=P, boundary="periodic"),
+    })
+    for key in ("sine_gaussian_0_frequency", "sine_gaussian_0_time_offset", "sine_gaussian_0_Q"):
+        physical[key] = bilby.core.prior.DeltaFunction(point[key], name=key)
+    search = physical.copy()
+    joint = JointCBCSGTransient(ifos, generator, priors=search)
+    explicit = bilby.gw.likelihood.GravitationalWaveTransient(ifos, generator)
+    assert not search.non_fixed_keys
+    assert joint.marginalized_parameters == [D, H, P]
+    stats = joint.stats(point)
+    phases = np.linspace(-np.pi, np.pi, 512, endpoint=False)
+    ratios = [explicit.log_likelihood_ratio({**point, D: 850, P: phi}) for phi in phases]
+    np.testing.assert_allclose(angles(stats, 1000 / 850, 3), logsumexp(ratios) - np.log(len(phases)),
+                               rtol=0, atol=1e-8)
+    grid = angles(stats, joint.u[:, None], joint.v[None, :])
+    expected = logsumexp(grid + joint.ld[:, None] + joint.lh)
+    assert joint.log_likelihood_ratio(point) == pytest.approx(expected, abs=1e-10)
+
+    truth = {k: v for k, v in point.items() if not k.startswith("sine_gaussian")}
+    injected = generate_joint_parameters(truth, likelihood=joint)
+    assert injected[D] == truth[D] and H not in injected and P not in injected
+    samples = DataFrame([{**point, **REF, "log_likelihood": expected}] * 4)
+    posterior = generate_joint_parameters(samples, likelihood=joint, priors=search)
+    for k in (D, H, P):
+        assert search[k] == physical[k]
+        assert posterior[k].nunique() > 1
+    for row in posterior.to_dict("records"):
+        assert row["log_likelihood"] == expected
+        total = row["H1_log_likelihood"] + row["L1_log_likelihood"]
+        assert total == pytest.approx(explicit.log_likelihood_ratio(row), abs=1e-8)

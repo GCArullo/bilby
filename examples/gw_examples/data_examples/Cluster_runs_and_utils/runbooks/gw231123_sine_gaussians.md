@@ -82,7 +82,13 @@ For a checkpoint this large, use a CIT shared-filesystem job. Bind a writable
 copy of the checkpoint at CPNest's original output path inside the pinned
 image. Keep the existing analysis arguments, seed and result path. Size the
 memory request from the job's measured usage and request local disk for the
-remaining scratch files. If the DAG has a node retry available, test the
+remaining scratch files. Set `APPTAINERENV_TMPDIR=/tmp` in the launcher.
+Python creates the CPNest manager's Unix socket there. A long recovery path
+can exceed the socket address limit before CPNest opens its checkpoint. On
+the pinned image, start the eight-worker `RunManager`, connect one producer
+and shut the manager down to check the socket path.
+
+If the DAG has a node retry available, test the
 revised submit file with the node's actual arguments, then retry that node.
 Check the new job ID under the original DAG and confirm CPNest reloads the
 saved state when it starts.

@@ -586,6 +586,12 @@ def _add_sine_gaussians(
     return combined_waveform
 
 
+def schwarzschild_isco_frequency(mass_1, mass_2):
+    """Schwarzschild ISCO gravitational-wave frequency for detector-frame masses in solar masses."""
+    from lal import MTSUN_SI
+    return 1 / (6 ** 1.5 * np.pi * MTSUN_SI * (mass_1 + mass_2))
+
+
 def lal_binary_neutron_star(
         frequency_array, mass_1, mass_2, luminosity_distance, a_1, tilt_1,
         phi_12, a_2, tilt_2, phi_jl, theta_jn, phase, lambda_1, lambda_2,
@@ -631,6 +637,7 @@ def lal_binary_neutron_star(
         - reference_frequency
         - minimum_frequency
         - maximum_frequency
+        - terminate_at_isco: cap maximum_frequency at the Schwarzschild ISCO (default False)
         - catch_waveform_errors
         - pn_spin_order
         - pn_tidal_order
@@ -663,6 +670,9 @@ def lal_binary_neutron_star(
         catch_waveform_errors=False, pn_spin_order=-1, pn_tidal_order=-1,
         pn_phase_order=-1, pn_amplitude_order=0)
     waveform_kwargs.update(kwargs)
+    if waveform_kwargs.pop("terminate_at_isco", False):
+        waveform_kwargs["maximum_frequency"] = min(waveform_kwargs["maximum_frequency"],
+                                                   schwarzschild_isco_frequency(mass_1, mass_2))
     return _base_lal_cbc_fd_waveform(
         frequency_array=frequency_array, mass_1=mass_1, mass_2=mass_2,
         luminosity_distance=luminosity_distance, theta_jn=theta_jn, phase=phase,

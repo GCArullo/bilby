@@ -40,6 +40,7 @@ class HyperbolicGravitationalWaveTransient(
     is twice the number of contributing detectors.
     """
 
+    _heterodyne = None
     _NOISE_EVIDENCE_QUADRATURE_EPSABS = 0.0
     _NOISE_EVIDENCE_QUADRATURE_EPSREL = 1e-8
     _NOISE_EVIDENCE_QUADRATURE_LIMIT = 200
@@ -72,6 +73,7 @@ class HyperbolicGravitationalWaveTransient(
         dlogz_noise=0.1,
         dlogZ_noise=None,
         noise_evidence_method="quadrature",
+        heterodyne=False,
         **kwargs,
     ):
         """
@@ -121,6 +123,9 @@ class HyperbolicGravitationalWaveTransient(
             per frequency bin. If False, the default, multiply independent
             per-detector densities, including when the shape parameters are shared.
             Joint densities require `detector_dependent_noise=False`.
+        heterodyne : bool
+            Use the focused GW170817 TaylorF2 interpolant with fixed data and PSDs.
+            Evaluate the hyperbolic density at every active Fourier frequency.
         noise_evidence_nlive : int, optional
             Number of live points to use when the noise evidence requires an
             auxiliary nested-sampling run. If not provided, use the internal
@@ -205,6 +210,15 @@ class HyperbolicGravitationalWaveTransient(
                 "marginalization settings. These marginalizations are derived for "
                 "the Gaussian likelihood and may be inconsistent for hyperbolic noise."
             )
+
+        if heterodyne:
+            from .heterodyned import HeterodynedTaylorF2
+            self._heterodyne = HeterodynedTaylorF2(self)
+
+    def _waveform_polarizations(self, parameters):
+        if self._heterodyne is not None:
+            return self._heterodyne.waveform(parameters)
+        return self.waveform_generator.frequency_domain_strain(parameters)
 
     def alpha(self, parameters):
         """Tail parameter for this call, sampled or fixed at initialisation."""
@@ -431,6 +445,7 @@ class HyperbolicGravitationalWaveTransient(
             num_frequency_bands=self.num_frequency_bands,
             frequency_band_edges=self._frequency_band_edges_meta_data(),
             noise_evidence_method=self.noise_evidence_method,
+            heterodyne=self._heterodyne is not None,
         )
         return meta_data
 
@@ -811,6 +826,26 @@ class HyperbolicGravitationalWaveTransient(
         include_log_scale2=True,
         band_detector_name=None,
     ):
+        if self._heterodyne is not None:
+            ifo, = interferometers
+            q = self._heterodyne.quadratic_forms(ifo, waveform_polarizations, parameters)
+            bands = self._heterodyne.detectors[ifo.name]["bands"]
+            logl = 0.
+            for alpha, delta, (band, log_scale) in zip(alpha_values, delta_values, bands):
+                power = q[band]
+                if not power.size:
+                    continue
+                # One complex residual has dimension two. Its normalisation is
+                # common to all bins in this band, including bins above ISCO.
+                norm = self._compute_bin_log_terms([0.], [2], alpha, delta)
+                if norm is None:
+                    return -np.inf
+                shift = power / (np.sqrt(delta ** 2 + power) + delta)
+                logl += power.size * norm[0] - alpha * shift.sum()
+                if include_log_scale2:
+                    logl -= log_scale
+            return float(logl)
+
         frequency_bin_data = self._get_frequency_bin_data(
             interferometers=interferometers,
             parameters=parameters,
@@ -1160,7 +1195,7 @@ class HyperbolicGravitationalWaveTransient(
         if alpha_values is None or delta_values is None:
             return np.nan_to_num(-np.inf)
 
-        pols = self.waveform_generator.frequency_domain_strain(parameters)
+        pols = self._waveform_polarizations(parameters)
         if pols is None:
             return np.nan_to_num(-np.inf)
 
@@ -1216,7 +1251,7 @@ class HyperbolicGravitationalWaveTransient(
         if alpha_values is None or delta_values is None:
             return np.nan_to_num(-np.inf)
 
-        pols = self.waveform_generator.frequency_domain_strain(parameters)
+        pols = self._waveform_polarizations(parameters)
         if pols is None:
             return np.nan_to_num(-np.inf)
 
@@ -1246,7 +1281,7 @@ class HyperbolicGravitationalWaveTransient(
                 parameters[f"{interferometer.name}_log_likelihood"] = np.nan_to_num(-np.inf)
             return parameters.copy()
 
-        pols = self.waveform_generator.frequency_domain_strain(parameters)
+        pols = self._waveform_polarizations(parameters)
         if pols is None:
             for interferometer in self.interferometers:
                 parameters[f"{interferometer.name}_log_likelihood"] = np.nan_to_num(-np.inf)

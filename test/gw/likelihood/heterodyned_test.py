@@ -3,7 +3,7 @@ import pytest
 
 from bilby.gw.conversion import convert_to_lal_binary_neutron_star_parameters
 from bilby.gw.detector import InterferometerList
-from bilby.gw.likelihood import HyperbolicGravitationalWaveTransient
+from bilby.gw.likelihood import HyperbolicGravitationalWaveTransient, MixedGravitationalWaveTransient
 from bilby.gw.likelihood.heterodyned import _NodeWaveform
 from bilby.gw.source import lal_binary_neutron_star
 from bilby.gw.waveform_generator import WaveformGenerator
@@ -38,3 +38,12 @@ def test_heterodyned_hyperbolic_detector_bands():
     assert fast._noise_log_likelihood_from_parameters(p) == pytest.approx(
         direct._noise_log_likelihood_from_parameters(p), abs=1e-6, rel=0)
     assert np.isfinite(fast.log_likelihood(p))
+
+    # H1 now contributes an ordinary normalised Gaussian at every frequency.
+    mixed_kwargs = dict(kwargs, detector_likelihoods=dict(H1="gaussian", L1="hyperbolic"),
+                        frequency_band_edges=dict(L1=kwargs["frequency_band_edges"]["L1"]))
+    mixed = MixedGravitationalWaveTransient(**mixed_kwargs, heterodyne=True)
+    reference = MixedGravitationalWaveTransient(**mixed_kwargs)
+    assert len(mixed.noise_parameter_keys) == 8
+    assert all("_L1_" in key for key in mixed.noise_parameter_keys)
+    assert mixed.log_likelihood(p) == pytest.approx(reference.log_likelihood(p), abs=1e-5, rel=0)

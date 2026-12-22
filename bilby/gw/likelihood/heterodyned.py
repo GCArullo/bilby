@@ -51,7 +51,7 @@ class HeterodynedTaylorF2:
     time = 1187008882.43
     ra, dec = 3.446158789437238, -0.408083882711256
 
-    def __init__(self, likelihood):
+    def __init__(self, likelihood, hyperbolic):
         wg = likelihood.waveform_generator
         w = wg.waveform_arguments
         settings = dict(waveform_approximant="TaylorF2", pn_amplitude_order=0, pn_phase_order=7,
@@ -64,7 +64,7 @@ class HeterodynedTaylorF2:
                 w.get("mode_array") is not None or
                 set(w) - settings.keys() - {"mode_array", "catch_waveform_errors"}):
             raise ValueError("heterodyne=True requires the focused GW170817 TaylorF2 waveform settings")
-        if (likelihood.joint or likelihood.time_marginalization or likelihood.phase_marginalization or
+        if ((hyperbolic is not None and hyperbolic.joint) or likelihood.time_marginalization or likelihood.phase_marginalization or
                 likelihood.calibration_marginalization):
             raise ValueError("Heterodyned hyperbolic inference requires independent detectors and explicit extrinsics")
         self.waveform_generator = wg
@@ -82,17 +82,18 @@ class HeterodynedTaylorF2:
             if type(ifo.calibration_model) is not Recalibrate:
                 raise ValueError("Heterodyned GW170817 waveforms require fixed calibration")
             indices = np.flatnonzero(ifo.frequency_mask)
-            scale2 = likelihood._compute_scale2(ifo.power_spectral_density_array[indices])
+            scale2 = ifo.power_spectral_density_array[indices] * wg.duration / 4
             if not np.all(np.isfinite(scale2) & (scale2 > 0)):
                 raise ValueError(f"Invalid in-band PSD for {ifo.name}")
             inv_scale = 1 / np.sqrt(scale2)
             log_scale = np.log(scale2)
             f_active = ifo.frequency_array[indices]
             bands = []
-            for mask in likelihood._get_frequency_band_masks(f_active, ifo.name):
-                selected = np.flatnonzero(mask)
-                band = slice(selected[0], selected[-1] + 1) if selected.size else slice(0, 0)
-                bands.append((band, log_scale[band].sum()))
+            if hyperbolic is not None and ifo.name in hyperbolic._detector_names:
+                for mask in hyperbolic._get_frequency_band_masks(f_active, ifo.name):
+                    selected = np.flatnonzero(mask)
+                    band = slice(selected[0], selected[-1] + 1) if selected.size else slice(0, 0)
+                    bands.append((band, log_scale[band].sum()))
             dt = (self.time - ifo.start_time) + ifo.time_delay_from_geocenter(self.ra, self.dec, self.time)
             overlap = (indices >= first) & (indices < first + len(self.f))
             target = np.flatnonzero(overlap)
@@ -103,6 +104,7 @@ class HeterodynedTaylorF2:
             self.detectors[ifo.name] = dict(
                 indices=indices, inv_scale=inv_scale, data=data,
                 noise_power=data.real ** 2 + data.imag ** 2,
+                gaussian_normalization=-log_scale.sum() - len(data) * np.log(2 * np.pi),
                 bands=bands, target=target, source=source,
                 carrier=carrier[source] * np.exp(-2j * np.pi * self.f[source] * dt) * inv_scale[target],
                 node_carrier=node_carrier * np.exp(-2j * np.pi * self.nodes * dt),

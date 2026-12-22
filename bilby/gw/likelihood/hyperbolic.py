@@ -213,7 +213,7 @@ class HyperbolicGravitationalWaveTransient(
 
         if heterodyne:
             from .heterodyned import HeterodynedTaylorF2
-            self._heterodyne = HeterodynedTaylorF2(self)
+            self._heterodyne = HeterodynedTaylorF2(self, hyperbolic=self)
 
     def _waveform_polarizations(self, parameters):
         if self._heterodyne is not None:

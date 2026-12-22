@@ -65,6 +65,8 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
     single Gaussian network likelihood.
     """
 
+    _heterodyne = None
+
     def __init__(
         self,
         interferometers,
@@ -94,6 +96,8 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
         dlogz_noise=0.1,
         dlogZ_noise=None,
         noise_evidence_method="quadrature",
+        frequency_band_edges=None,
+        heterodyne=False,
         **kwargs,
     ):
         if any(
@@ -139,6 +143,11 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
         self.student_t_detector_names = self._detectors_with_likelihood("student-t")
         self.hyperbolic_detector_names = self._detectors_with_likelihood("hyperbolic")
 
+        if frequency_band_edges is not None and not self.hyperbolic_detector_names:
+            raise ValueError("Mixed frequency_band_edges apply to the hyperbolic detectors")
+        if heterodyne and self.student_t_detector_names:
+            raise ValueError("Focused heterodyning supports Gaussian and hyperbolic detectors")
+
         self._student_likelihood = self._make_student_likelihood(
             nu=nu,
             infer_nu=infer_nu,
@@ -154,11 +163,18 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
             infer_alpha=infer_alpha,
             infer_delta=infer_delta,
             num_frequency_bands=num_frequency_bands,
+            frequency_band_edges=frequency_band_edges,
             noise_evidence_nlive=noise_evidence_nlive,
             dlogz_noise=dlogz_noise,
             dlogZ_noise=dlogZ_noise,
             noise_evidence_method=noise_evidence_method,
         )
+
+        if heterodyne:
+            from .heterodyned import HeterodynedTaylorF2
+            self._heterodyne = HeterodynedTaylorF2(self, hyperbolic=self._hyperbolic_likelihood)
+            if self._hyperbolic_likelihood is not None:
+                self._hyperbolic_likelihood._heterodyne = self._heterodyne
 
     def _detectors_with_likelihood(self, likelihood_name):
         return [
@@ -237,6 +253,7 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
         meta_data.update(
             likelihood_class=self.__class__,
             detector_likelihoods=self.detector_likelihoods.copy(),
+            heterodyne=self._heterodyne is not None,
             detector_dependent_noise=self.detector_dependent_noise,
         )
         if self._student_likelihood is not None:
@@ -246,6 +263,8 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
             )
         if self._hyperbolic_likelihood is not None:
             meta_data.update(
+                num_frequency_bands=self._hyperbolic_likelihood.num_frequency_bands,
+                frequency_band_edges=self._hyperbolic_likelihood._frequency_band_edges_meta_data(),
                 alpha=self._hyperbolic_likelihood._fixed_alpha.tolist(),
                 delta=self._hyperbolic_likelihood._fixed_delta.tolist(),
                 infer_alpha=self._hyperbolic_likelihood.infer_alpha,
@@ -275,6 +294,10 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
     def _gaussian_detector_log_likelihood(
         self, interferometer, parameters=None, waveform_polarizations=None
     ):
+        if self._heterodyne is not None:
+            power = self._heterodyne.quadratic_forms(interferometer, waveform_polarizations, parameters)
+            return self._heterodyne.detectors[interferometer.name]["gaussian_normalization"] - 0.5 * power.sum()
+
         mask = interferometer.frequency_mask
         scale2 = (
             interferometer.power_spectral_density_array[mask]
@@ -357,14 +380,17 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
             noise_parameters=noise_parameters,
         )
 
+    def _waveform_polarizations(self, parameters):
+        if self._heterodyne is not None:
+            return self._heterodyne.waveform(parameters)
+        return self.waveform_generator.frequency_domain_strain(parameters)
+
     def log_likelihood(self, parameters):
         parameters = self._resolve_likelihood_parameters(parameters)
         noise_parameters = self._active_noise_parameters(parameters)
         if noise_parameters is None:
             return np.nan_to_num(-np.inf)
-        waveform_polarizations = self.waveform_generator.frequency_domain_strain(
-            parameters
-        )
+        waveform_polarizations = self._waveform_polarizations(parameters)
         if waveform_polarizations is None:
             return np.nan_to_num(-np.inf)
         return self._mixed_log_likelihood(
@@ -383,9 +409,7 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
         noise_parameters = self._active_noise_parameters(parameters)
         if noise_parameters is None:
             return np.nan_to_num(-np.inf)
-        waveform_polarizations = self.waveform_generator.frequency_domain_strain(
-            parameters
-        )
+        waveform_polarizations = self._waveform_polarizations(parameters)
         if waveform_polarizations is None:
             return np.nan_to_num(-np.inf)
         signal_log_likelihood = self._mixed_log_likelihood(
@@ -405,9 +429,7 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
             for interferometer in self.interferometers:
                 parameters[f"{interferometer.name}_log_likelihood"] = np.nan_to_num(-np.inf)
             return parameters.copy()
-        waveform_polarizations = self.waveform_generator.frequency_domain_strain(
-            parameters
-        )
+        waveform_polarizations = self._waveform_polarizations(parameters)
         if waveform_polarizations is None:
             for interferometer in self.interferometers:
                 parameters[f"{interferometer.name}_log_likelihood"] = np.nan_to_num(-np.inf)
@@ -467,6 +489,9 @@ class MixedGravitationalWaveTransient(GravitationalWaveTransient):
         )
         for likelihood in [self._student_likelihood, self._hyperbolic_likelihood]:
             if likelihood is not None:
+                if self._student_likelihood is None:
+                    likelihood.label = getattr(self, "label", "label")
+                    likelihood.outdir = getattr(self, "outdir", "outdir")
                 total_log_evidence += likelihood.noise_log_evidence(
                     priors=priors,
                     sampler=sampler,

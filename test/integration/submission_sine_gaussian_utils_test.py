@@ -240,3 +240,29 @@ def test_uniform_hrss_priors_preserve_component_ordering(
         f"upper_bound_name='{first}hrss')"
     ) in prior
     assert "LogUniform" not in prior
+
+
+@pytest.mark.parametrize("mode", ["joint", "sg_phase"])
+def test_coherent_sg_integration(mode):
+    module = load_submission_sine_gaussian_utils_module()
+    config = module.SineGaussianConfiguration(total_components=1, mode="coherent")
+    ini = (
+        "frequency-domain-source-model=lal_binary_black_hole\n"
+        "conversion-function=None\ngeneration-function=None\n"
+        "distance-marginalization=True\ndistance-marginalization-lookup-table=old.npz\n"
+        "likelihood-type=bilby.gw.likelihood.GravitationalWaveTransient\n"
+    )
+    rendered = module.apply_sine_gaussian_waveform_settings(
+        ini, config, replace_line=replace_line, sg_integration=mode, sg_order=12,
+    )
+    assert "distance-marginalization=False\n" in rendered
+    assert "distance-marginalization-lookup-table=None\n" in rendered
+    assert "likelihood-type=bilby.gw.likelihood.joint_cbc_sg.JointCBCSGTransient\n" in rendered
+    assert "generation-function=bilby.gw.likelihood.joint_cbc_sg.generate_joint_parameters\n" in rendered
+    assert module.parse_template_value(module._ini_setting(rendered, "extra-likelihood-kwargs")) == dict(
+        sg_mode=mode, sg_order=12
+    )
+    with pytest.raises(ValueError):
+        module.apply_sine_gaussian_waveform_settings(
+            ini, config, replace_line=replace_line, sg_integration=mode, distance_marginalization=True,
+        )

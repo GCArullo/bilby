@@ -37,6 +37,17 @@ def add_sine_gaussian_arguments(
     if prefix and not prefix.endswith("-"):
         prefix = f"{prefix}-"
 
+    if not prefix:
+        parser.add_argument(
+            "--sg-integration",
+            choices=("explicit", "distance", "sg_phase", "joint"),
+            help="Recovery only. Integrate CBC distance, SG phase, or both and SG hrss (joint).",
+        )
+        parser.add_argument(
+            "--sg-order", type=positive_int, default=16,
+            help="Gauss-Legendre order per panel for joint marginalization.",
+        )
+
     def option(name: str) -> str:
         return f"--{prefix}{name}"
 
@@ -502,13 +513,39 @@ def combine_prior_blocks(*blocks: str) -> str:
     return "\n\n".join(block for block in blocks if block)
 
 
+def resolve_sg_integration(args: argparse.Namespace) -> None:
+    if args.distance_marginalization and args.sg_integration not in (None, "distance"):
+        raise ValueError("--distance-marginalization conflicts with --sg-integration")
+    if args.sg_integration == "distance":
+        args.distance_marginalization = True
+    if args.sg_integration in ("joint", "sg_phase"):
+        if (args.likelihood != "gaussian" or args.num_sine_gaussians != 1
+                or args.sine_gaussian_mode != "coherent" or getattr(args, "sg_only", False)):
+            raise ValueError("SG marginalization requires Gaussian CBC + one shared-sky SG")
+        if args.sg_order < 2:
+            raise ValueError("--sg-order must be at least 2")
+
+
 def apply_sine_gaussian_waveform_settings(
     ini_text: str,
     config: SineGaussianConfiguration,
     *,
     replace_line,
     distance_marginalization: bool = False,
+    sg_integration: str | None = None,
+    sg_order: int = 16,
 ) -> str:
+    if sg_integration in ("joint", "sg_phase"):
+        if (distance_marginalization or sg_order < 2 or config.total_components != 1
+                or config.mode != "coherent"
+                or (_ini_setting(ini_text, "likelihood-type") or "").split(".")[-1]
+                != "GravitationalWaveTransient"):
+            raise ValueError("SG marginalization requires Gaussian CBC + one shared-sky SG")
+        if any(parse_template_value(_ini_setting(ini_text, key) or "False") for key in (
+            "time-marginalization", "phase-marginalization", "calibration-marginalization",
+            "reweighting-configuration", "reweight-nested-samples",
+        )):
+            raise ValueError("Disable native marginalization and reweighting for SG integration")
     if distance_marginalization:
         likelihood = _ini_setting(ini_text, "likelihood-type") or ""
         if likelihood.split(".")[-1] != "GravitationalWaveTransient":
@@ -545,6 +582,22 @@ def apply_sine_gaussian_waveform_settings(
     updated = replace_line(
         updated, "distance-marginalization", str(distance_marginalization)
     )
+    if sg_integration in ("joint", "sg_phase"):
+        module = "bilby.gw.likelihood.joint_cbc_sg."
+        settings = {
+            "likelihood-type": module + "JointCBCSGTransient",
+            "generation-function": module + "generate_joint_parameters",
+            "extra-likelihood-kwargs": repr(dict(sg_mode=sg_integration, sg_order=sg_order)),
+            "distance-marginalization-lookup-table": "None",
+            "calibration-lookup-table": "None",
+            "jitter-time": "False",
+            "calibration-prior-boundary": "reflective",
+        }
+        for key, value in settings.items():
+            if _ini_setting(updated, key) is None:
+                updated = updated.rstrip() + f"\n{key}={value}\n"
+            else:
+                updated = replace_line(updated, key, value)
     validate_sine_gaussian_distance_marginalization(updated, config)
     return updated
 

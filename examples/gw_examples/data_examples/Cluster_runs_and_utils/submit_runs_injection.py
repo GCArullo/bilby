@@ -50,6 +50,7 @@ from submission_sine_gaussian_utils import (
     positive_int,
     read_template_settings,
     require_supported_sine_gaussian_source_model,
+    resolve_sg_integration,
     resolve_sine_gaussian_configurations,
     sine_gaussian_frequency_bounds,
     validate_submission_local_paths,
@@ -1573,7 +1574,8 @@ def render_ini(
         rendered = apply_frequency_domain_injection_ini_settings(rendered)
     else:
         rendered = replace_line(rendered, "data-format", "hdf5")
-    rendered = disable_calibration_settings(rendered)
+    if getattr(args, "sg_integration", None) not in ("joint", "sg_phase"):
+        rendered = disable_calibration_settings(rendered)
     rendered = replace_line(
         rendered,
         "channel-dict",
@@ -1643,6 +1645,8 @@ def render_ini(
         sine_gaussian_config,
         replace_line=replace_line,
         distance_marginalization=args.distance_marginalization,
+        sg_integration=getattr(args, "sg_integration", None),
+        sg_order=getattr(args, "sg_order", 16),
     )
     return rendered
 
@@ -1679,6 +1683,8 @@ def write_run_files(
     )
     if args.distance_marginalization:
         label += "_distmarg"
+    elif getattr(args, "sg_integration", None) in ("joint", "sg_phase"):
+        label += f"_{args.sg_integration}_q{args.sg_order}"
     run_num_frequency_bands = (
         args.num_frequency_bands
         if hypothesis == "student"
@@ -1830,6 +1836,7 @@ def submit_runs(ini_paths: list[Path], executable: str) -> None:
 
 def main() -> int:
     args = build_parser().parse_args()
+    resolve_sg_integration(args)
     try:
         args.container_image = resolve_container_image(
             use_container=args.container,

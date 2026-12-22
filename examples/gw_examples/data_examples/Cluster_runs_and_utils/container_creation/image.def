@@ -78,6 +78,8 @@ From: ubuntu:26.04
     # The Bilby sampler wrapper uses helpers removed in Dynesty 3.2.
     # Keep the version used by the CBC+SG distance-marginalization validation.
     pip install "dynesty==3.1.0"
+    # ConfigArgParse 1.10.2 assumes parse() returns a dict. Our SG pipe returns a tuple.
+    pip install "configargparse==1.7.1"
 
     # cleanup
     apt-get clean -y

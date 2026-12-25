@@ -189,3 +189,50 @@ def test_joint_distance_hrss_phase_marginalization():
         assert row["log_likelihood"] == expected
         total = row["H1_log_likelihood"] + row["L1_log_likelihood"]
         assert total == pytest.approx(explicit.log_likelihood_ratio(row), abs=1e-8)
+
+
+def test_sg_partial_evidences_and_direct_epsilon():
+    from scipy.special import logsumexp
+    from bilby.gw.likelihood.joint_cbc_sg import (
+        D, H, P, E, D0, H0, REF, JointCBCSGTransient, angles, generate_joint_parameters,
+    )
+    from pandas import DataFrame
+
+    ifos, generator, point = _setup()
+    physical = bilby.core.prior.PriorDict({
+        D: bilby.core.prior.Uniform(10, 20000, name=D),
+        H: bilby.core.prior.LogUniform(1e-24, 1e-20, name=H),
+        P: bilby.core.prior.Uniform(-np.pi, np.pi, name=P, boundary="periodic"),
+    })
+    for key in ("sine_gaussian_0_frequency", "sine_gaussian_0_time_offset", "sine_gaussian_0_Q"):
+        physical[key] = bilby.core.prior.DeltaFunction(point[key], name=key)
+    joint = JointCBCSGTransient(ifos, generator, physical.copy(), sg_order=32)
+    wave = generator.frequency_domain_strain({**point, **REF})
+    cbc = wave.component_polarizations["cbc"]
+    mask = ifos[0].frequency_mask
+    c2 = sum(np.sum(abs(cbc[k][mask])**2) for k in ("plus", "cross"))
+    s2 = sum(np.sum(abs((wave[k] - cbc[k])[mask])**2) for k in ("plus", "cross"))
+    ratio = np.sqrt(c2 / s2)
+    t = joint.stats(point)
+    for name, bounds in (("epsilon", [0, 0.5, None]), ("snr", [0, 2, 6, 12, 18, 24, None])):
+        parts = []
+        for lo, hi in zip(bounds, bounds[1:]):
+            like = JointCBCSGTransient(ifos, generator, physical.copy(), sg_partition=name,
+                                       sg_lower=lo, sg_upper=hi, sg_order=24)
+            parts.append(like.log_likelihood_ratio(point))
+            row = like.generate_posterior_sample_from_marginalized_likelihood(point)
+            v = row[H] / H0
+            x = v * row[D] / (D0 * ratio) if name == "epsilon" else v * np.sqrt(t[2])
+            assert lo <= x and (hi is None or x < hi)
+        assert logsumexp(parts) == pytest.approx(joint.log_likelihood_ratio(point), abs=1e-6)
+
+    del point[H], physical[H]
+    physical[E] = bilby.core.prior.LogUniform(0.001, 2, name=E)
+    point[E] = 0.8
+    like = JointCBCSGTransient(ifos, generator, physical, sg_mode="epsilon", sg_order=32)
+    assert physical.non_fixed_keys == [E]
+    ref = logsumexp(angles(t, joint.u, ratio * point[E] * joint.u) + joint.ld)
+    assert like.log_likelihood_ratio(point) == pytest.approx(ref, abs=1e-8)
+    post = generate_joint_parameters(DataFrame([point] * 4), likelihood=like, priors=physical)
+    np.testing.assert_allclose(post[H] * post[D] / (H0 * D0 * ratio), post[E])
+    assert H not in physical and post[D].nunique() == 4

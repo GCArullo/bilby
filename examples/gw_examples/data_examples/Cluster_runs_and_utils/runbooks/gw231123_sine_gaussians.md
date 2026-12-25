@@ -252,6 +252,82 @@ Weight each posterior by its fraction of the total evidence. The two
 partitions independently estimate the same evidence. Report each direct
 epsilon prior separately.
 
+#### Replaying an archived recovery
+
+The 25 December 2026 zero-noise campaign uses the archived CBC-only
+injection in `inputs/NRSur_maxL_injection.json`. Taking the maximum of a
+different local posterior may select a different injection. The campaign
+manifest records the data set, settings, three sampling seeds and image.
+Each run's `staging.json` identifies the archived strain, the CBC reference,
+the complete INI and the data dump. The dump contains the recovery priors.
+Use the dump and INI from the same directory.
+
+For example, to replay the first low-epsilon chain in an allocated eight-CPU
+slot on CIT, set `REPLAY` to a new output directory under your home directory.
+
+```bash
+campaign="$HOME/public_html/GW231123/sine_gaussians/Runs_sg_partitions_20261225"
+manifest="$campaign/launch_manifest.json"
+row=$(jq -ce '.runs[] | select(.data=="zero" and .variant=="epslt05")' "$manifest")
+cell=$(jq -r '.cell' <<< "$row")
+seed=$(jq -r '.seeds[0]' <<< "$row")
+image=$(jq -r '.image' "$manifest")
+ini=$(jq -r '.ini' "$cell/staging.json")
+dump=$(jq -r '.dump' "$cell/staging.json")
+mkdir "${REPLAY:?choose a fresh output directory}" && (
+  cd "$REPLAY" || exit 1
+  apptainer exec --cleanenv --bind /home:/home \
+    --env OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,MKL_NUM_THREADS=1 \
+    "/osdf/${image#osdf:///}" bilby_pipe_analysis "$ini" \
+    --outdir out --label replay --data-dump-file "$dump" \
+    --detectors H1 --detectors L1 --sampler dynesty --sampling-seed "$seed"
+)
+```
+
+For completed results, use one merged result per bin after checking the
+three chains. The following example accepts one data set and partition at
+a time and stops on a missing result or an inconsistent merge.
+
+```bash
+python - "$manifest" zero snr <<'PY'
+import json
+from pathlib import Path
+import sys
+
+import h5py
+import numpy as np
+from scipy.special import logsumexp
+
+manifest, data, kind = sys.argv[1:]
+edges = {"epsilon": [0, 0.5, np.inf], "snr": [0, 2, 6, 12, 18, 24, np.inf]}[kind]
+runs = json.loads(Path(manifest).read_text())["runs"]
+bins = {}
+noise = []
+for run in runs:
+    settings = run["settings"]
+    if run["data"] != data or settings.get("sg_partition") != kind:
+        continue
+    limits = settings.get("sg_lower", 0), settings.get("sg_upper", np.inf)
+    assert limits not in bins
+    values = []
+    for suffix in ("par0", "par1", "par2", "merge"):
+        result, = (Path(run["cell"]) / "out/result").glob(f"*_{suffix}_result.hdf5")
+        with h5py.File(result) as f:
+            assert len(f["posterior"]["luminosity_distance"]) > 0
+            values.append(f["log_evidence"][()])
+            noise.append(f["log_noise_evidence"][()])
+    np.testing.assert_allclose(values[3], logsumexp(values[:3]) - np.log(3), rtol=0, atol=1e-6)
+    bins[limits] = values[3]
+
+assert set(bins) == set(zip(edges, edges[1:]))
+assert np.ptp(noise) < 1e-6
+log_z = logsumexp(list(bins.values()))
+print("ln Z", log_z, "ln B against noise", log_z - noise[0])
+for limits, value in sorted(bins.items()):
+    print(limits, "posterior probability", np.exp(value - log_z))
+PY
+```
+
 GW231123 NRsur + 2 SG (coherent):
 
 ```

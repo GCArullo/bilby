@@ -19,8 +19,12 @@ def config(mode, width, tag, kind):
     source = "excise_after_whitening" if stationary else mode.removeprefix("conditional_")
     text = (HERE / f"{source}.ini").read_text()
     if mode.startswith("conditional_"):
-        # Shortest interval containing 99.9% of the unwhitened L1 glitch power.
-        bounds = f"{512437 / 4096}, {514616 / 4096}"
+        # T1700406-v3, including the earlier bursts. Exterior L1 norm 0.09934.
+        bounds = f"{495411 / 4096}, {514867 / 4096}"
+        if mode == "conditional_hyperbolic":
+            # At small delta, alpha peaks near m / sqrt(q) ~ 27 for this block.
+            text = text.replace("name='alpha', minimum=0.001, maximum=10)",
+                                "name='alpha', minimum=0.001, maximum=100)")
     else:
         bounds = f"{125.389 - width / 1000:.3f}, {125.389 + width / 1000:.3f}"
     treatment = "gaussian, sigma: 1.0, infer_sigma: False" if stationary else mode

@@ -169,8 +169,11 @@ the conditional density directly. For speed we use the identity
 
     r_Oᵀ C_OO⁻¹ r_O = rᵀ J r − q.
 
-The heterodyned TaylorF2 basis projects onto the original time samples of
-(Jh)_G. The data term (Jd)_G and its solve are cached. For the waveform
+The heterodyned TaylorF2 basis gives (Jh)_G on the original time grid.
+For conditional windows longer than one second we interpolate the same
+waveform ratios in frequency and take one inverse FFT. This avoids
+reading a large projection matrix on every call. The FFT applies the
+precision J. The data term (Jd)_G and its solve are cached. For the waveform
 quadratic, the contiguous interval and periodic covariance make J_GG
 Toeplitz. The Gohberg–Semencul formula evaluates its inverse quadratic
 with two triangular FFT products. H1 and V1 use the fixed Gaussian PSD

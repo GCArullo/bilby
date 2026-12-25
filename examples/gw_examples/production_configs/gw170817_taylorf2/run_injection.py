@@ -36,7 +36,9 @@ def check(analysis, truth):
     if not abs(fast - reference) < 1e-3:
         raise ValueError(f"Full-grid check failed at pilot point: {fast} vs {reference}")
     if likelihood.window_mode.startswith("conditional_"):
-        assert likelihood._detector_likelihood_caches["L1"].window == slice(512437, 514616)
+        assert likelihood._detector_likelihood_caches["L1"].window == slice(495411, 514867)
+        if likelihood.window_mode == "conditional_hyperbolic":
+            assert priors["alpha"].maximum == 100
         check_grid(likelihood.window_mode, likelihood, priors)
     if analysis.label.endswith("_stationary"):
         # With sigma=1 the auxiliary partition must cancel identically.

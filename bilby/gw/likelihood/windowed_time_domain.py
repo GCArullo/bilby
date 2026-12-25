@@ -2,13 +2,14 @@
 
 import numpy as np
 from scipy.fft import irfft, rfft
-from scipy.linalg import cho_solve, cholesky, toeplitz
+from scipy.linalg import cho_solve, cholesky, matmul_toeplitz, toeplitz
 from scipy.special import k1e
 
 from ...core.prior import PriorDict
 from .time_domain import (
     _LOG_2PI,
     TimeDomainGravitationalWaveTransient,
+    _GohbergSemenculToeplitzInverse,
     _factorized_noise_log_evidence_by_quadrature,
     _hyperbolic_log_likelihood_from_inner_product,
 )
@@ -68,13 +69,19 @@ class _WindowedDetector:
 
         count = window.stop - window.start
         self.hole_factor = None
+        self.gap_inverse = None
         if count and (self.conditional or mode == "excise_before_whitening"):
             # A contiguous hole gives a Toeplitz block of the full precision Q.
             first_column = irfft(1 / eigenvalues, n=self.size)[:count]
-            self.hole_factor = cholesky(toeplitz(first_column), lower=True)
             # det(C_out) = det(C) det(Q_gap). With the conditional density
             # included, det(Q_gap^-1) cancels the second determinant.
-            if not self.conditional:
+            if self.conditional:
+                # The conditional block can span seconds. Store only its
+                # normalised Toeplitz column and the inverse FFT kernels.
+                self.gap_scale = first_column[0]
+                self.gap_inverse = _GohbergSemenculToeplitzInverse.from_acf(first_column / self.gap_scale)
+            else:
+                self.hole_factor = cholesky(toeplitz(first_column), lower=True)
                 logdet += 2 * np.log(np.diag(self.hole_factor)).sum()
         elif count and mode == "excise_after_whitening":
             # The observed variables here are the retained white coordinates.
@@ -90,16 +97,17 @@ class _WindowedDetector:
         outside = residual.copy()
         outside[self.window] = 0
         weighted = irfft(rfft(outside) * self.precision, n=self.size)
-        power = np.dot(outside, weighted)
         gap_power = 0.
-        if self.hole_factor is not None:
+        if self.gap_inverse is not None:
             rhs = weighted[self.window]
-            mean = -cho_solve((self.hole_factor, True), rhs, check_finite=False)
-            power += np.dot(rhs, mean)
+            mean = -self.gap_inverse.matvec(rhs) / self.gap_scale
+            # Evaluate the completed exterior to avoid subtracting two
+            # large powers when the PSD has strong low-frequency noise.
+            outside[self.window] = mean
+            weighted = irfft(rfft(outside) * self.precision, n=self.size)
             error = residual[self.window] - mean
-            # Q_gap = L L.T is the conditional precision in raw strain units.
-            projection = np.dot(self.hole_factor.T, error)
-            gap_power = np.dot(projection, projection)
+            gap_power = self.gap_scale * np.dot(error, matmul_toeplitz(self.gap_inverse.acf, error))
+        power = np.dot(outside, weighted)
         return self.log_normalisation - 0.5 * power, gap_power
 
     def whiten(self, strain):
@@ -290,7 +298,7 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
         cache = self._detector_likelihood_caches[interferometer.name]
         if cache.conditional:
             log_l, power = cache.conditional_terms(residuals)
-            if cache.hole_factor is not None:
+            if cache.gap_inverse is not None:
                 if not self._validate_active_noise_parameters(parameters):
                     return -np.inf
                 log_l += self._conditional_log_density(power, cache.window.stop - cache.window.start, parameters)
@@ -330,7 +338,7 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
             for cache in caches:
                 outside, power = cache.conditional_terms(cache.data)
                 background += outside
-                if cache.hole_factor is not None:
+                if cache.gap_inverse is not None:
                     blocks.append((power, cache.window.stop - cache.window.start))
             if self.window_mode == "conditional_gaussian":
                 # Centre the quadrature exponent on the exact shared scale MLE.

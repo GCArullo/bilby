@@ -10,18 +10,38 @@ The template starts at 23 Hz and ends at the proposed ISCO.
 Use the [conditional likelihood](../../../../production_configs/gw170817_taylorf2/README.md#conditional-likelihood-on-raw-strain)
 on the original GWOSC segment and on the existing injection. In each
 dataset, `conditional_hyperbolic` fits one multivariate L1 block with
-independent log-uniform priors α ∈ [0.001, 10] and δ ∈ [0.001, 1000].
+independent log-uniform priors α ∈ [0.001, 100] and δ ∈ [0.001, 1000].
 `conditional_gaussian` fits a log-uniform σ ∈ [1, 1000] for that block.
 The exterior uses a fixed Gaussian PSD. Both runs keep all samples.
 
-The interval is [512437, 514616) on the 4096 Hz grid starting at GPS
-1187008756. It contains 99.90034% of the sum of squared unwhitened
-samples in the injection's `L1_glitch.npy`. The selection uses the LVK
-reconstruction only. It fixes the same window for both datasets.
-To reproduce the shortest interval, compute cumulative squared strain
-starting with zero. For each start, find the first end that reaches
-99.9% of the total. Among equal lengths choose the largest enclosed
-power. The best 2178-sample interval reaches 99.89993%.
+Use the same raw L1 interval **[495411, 514867)** on the 4096 Hz grid
+starting at GPS 1187008756 for both datasets. It spans 4.75 s, from
+1187008876.949951 to 1187008881.699951 GPS. The target is an exterior
+glitch norm ρ_O below one. Compute it from the released T1700406-v3
+glitch alone (`L1_glitch.npy`) and the campaign L1 PSD, before fitting
+the BNS. The exterior O includes both sides of the interval G.
+
+With J = C⁻¹, set x equal to the glitch on O and zero on G. Form
+b = (Jx)_G and solve J_GG y = b. The marginal exterior norm satisfies
+ρ_O² = xᵀJx − bᵀy. Equivalently, fill the gap with −y and evaluate
+the full quadratic on that completed series.
+
+| Raw L1 interval | Exterior glitch norm |
+| --- | ---: |
+| No block | 708.930 |
+| [512437, 514616), 99.90034% of squared strain | 6.265 |
+| ±1 s around GPS 1187008881.389 | 6.201 |
+| [495411, 514867), including the early features | 0.09934 |
+
+Two features about 4.43 and 3.53 s before the main glitch account for
+most of the remaining power in the ±1 s case. The wider block leaves a
+margin below one for the released reconstruction. The injected BNS has
+L1 norm 26.20 overall and 21.42 in the exterior alone. A shared radial
+weight can downweight all 4.75 s of the interior.
+
+For small δ the α-dependent log density approaches m log α − α√q.
+Its maximum is at m/√q, about 27 for m = 19456 and q ≈ 520500 at the
+pilot waveform. The previous upper bound of 10 would truncate the fit.
 
 Stage in a fresh directory, using the TD environment with the conditional
 implementation installed. The checks run in scratch space so that the
@@ -31,8 +51,8 @@ production worker creates its own data dump.
 set -e
 CFG=$(git rev-parse --show-toplevel)/examples/gw_examples/production_configs/gw170817_taylorf2
 ROOT=$HOME/public_html/GWTC_parametric_noise/Runs/GW170817
-OUT=$ROOT/TaylorF2_conditional_$(date -u +%Y%m%d_%H%M%S)
-export PATH="$HOME/envs/bilby_TD_170817_conditional/bin:$PATH"
+OUT=$ROOT/TaylorF2_conditional_wide_$(date -u +%Y%m%d_%H%M%S)
+export PATH="$HOME/envs/bilby_TD_170817_conditional_wide/bin:$PATH"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 mkdir -p "$OUT/real" "$OUT/injection"
 for kind in real injection; do
@@ -48,7 +68,7 @@ for kind in real injection; do
     done
 done
 for kind in real injection; do
-    (cd "$OUT/$kind/submit" && condor_submit_dag -batch-name "GW170817_conditional_$kind" "$kind.dag")
+    (cd "$OUT/$kind/submit" && condor_submit_dag -batch-name "GW170817_conditional_wide_$kind" "$kind.dag")
 done
 ```
 

@@ -30,7 +30,9 @@ from submission_sine_gaussian_utils import (
     positive_int,
     read_template_settings,
     require_supported_sine_gaussian_source_model,
+    resolve_sg_integration,
     resolve_sine_gaussian_configurations,
+    sg_integration_suffix,
     validate_submission_local_paths,
 )
 
@@ -237,6 +239,11 @@ def build_argument_parser(script_dir: Path) -> argparse.ArgumentParser:
             "Gaussian companion run. Enabled by default for Student runs; pass "
             "--no-add-gaussian to disable it."
         ),
+    )
+    parser.add_argument(
+        "--distance-marginalization",
+        action="store_true",
+        help="Marginalize CBC distance for Gaussian runs, including CBC+sine-Gaussians.",
     )
     parser.add_argument(
         "--detector-dependent-nu",
@@ -478,6 +485,7 @@ def render_prior(
     sine_gaussian_config,
     sg_only: bool = False,
     sine_gaussian_hrss_prior: str = "loguniform",
+    epsilon_bounds=None,
 ) -> str:
     nu_prior_block = ""
     if include_nu_priors:
@@ -491,6 +499,7 @@ def render_prior(
         minimum_frequency=template_settings["minimum_frequency"],
         maximum_frequency=template_settings["maximum_frequency"],
         hrss_prior=sine_gaussian_hrss_prior,
+        epsilon_bounds=epsilon_bounds,
     )
     if sg_only:
         # Keep the reference epoch and sky priors: fixing these would change
@@ -646,7 +655,14 @@ def render_ini(
     condor_job_priority: int | None = None,
     waveform_arguments: dict | None = None,
     sg_only: bool = False,
+    distance_marginalization: bool = False,
+    sg_integration: str | None = None,
+    sg_order: int = 16,
+    sg_partition=None,
+    sg_bounds=None,
 ) -> str:
+    if sg_only and (distance_marginalization or sg_integration in ("joint", "sg_phase", "epsilon")):
+        raise ValueError("SG-only runs have no CBC distance to marginalize")
     replacements = {
         "__LABEL__": label,
         "__OUTDIR__": outdir,
@@ -783,6 +799,11 @@ def render_ini(
         rendered,
         sine_gaussian_config,
         replace_line=replace_line,
+        distance_marginalization=distance_marginalization,
+        sg_integration=sg_integration,
+        sg_order=sg_order,
+        sg_partition=sg_partition,
+        sg_bounds=sg_bounds,
     )
     if template_settings['waveform_approximant'] in {'TEOBResumS_Dali', 'TEOBResumS_Dali_Ecc'}:
         rendered = replace_line(
@@ -850,6 +871,11 @@ def prepare_run(
     detector_suffix: str = "",
     sg_only: bool = False,
     sine_gaussian_hrss_prior: str = "loguniform",
+    distance_marginalization: bool = False,
+    sg_integration: str | None = None,
+    sg_order: int = 16,
+    sg_partition=None,
+    sg_bounds=None,
 ) -> Path:
     waveform_suffix = (
         sine_gaussian_config.label_suffix + approximant_suffix + detector_suffix
@@ -858,6 +884,10 @@ def prepare_run(
         waveform_suffix += "_hrss_uniform"
     if sg_only:
         waveform_suffix = waveform_suffix.replace("_sg_", "_sg_only_", 1)
+    if distance_marginalization:
+        waveform_suffix += "_distmarg"
+    elif sg_integration in ("joint", "sg_phase", "epsilon"):
+        waveform_suffix += sg_integration_suffix(sg_integration, sg_order, sg_partition, sg_bounds)
     if hypothesis == "student":
         run_band_count = band_count
         mode_suffix = "_detector_dependent_nu" if detector_dependent_nu else ""
@@ -907,6 +937,7 @@ def prepare_run(
             sine_gaussian_config=sine_gaussian_config,
             sg_only=sg_only,
             sine_gaussian_hrss_prior=sine_gaussian_hrss_prior,
+            epsilon_bounds=sg_bounds if sg_integration == "epsilon" else None,
         ),
         encoding="utf-8",
     )
@@ -931,6 +962,11 @@ def prepare_run(
             template_settings=template_settings,
             sine_gaussian_config=sine_gaussian_config,
             sg_only=sg_only,
+            distance_marginalization=distance_marginalization,
+            sg_integration=sg_integration,
+            sg_order=sg_order,
+            sg_partition=sg_partition,
+            sg_bounds=sg_bounds,
         ),
         encoding="utf-8",
     )
@@ -960,6 +996,7 @@ def submit_run(ini_path: Path, *, submit_directory: Path) -> None:
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
     args = build_argument_parser(script_dir).parse_args()
+    resolve_sg_integration(args)
     args.num_frequency_bands_was_explicit = args.num_frequency_bands is not None
     if args.num_frequency_bands is None:
         args.num_frequency_bands = DEFAULT_NUM_FREQUENCY_BANDS
@@ -1107,6 +1144,11 @@ def main() -> int:
                 detector_suffix=detector_suffix,
                 sg_only=args.sg_only,
                 sine_gaussian_hrss_prior=args.sine_gaussian_hrss_prior,
+                distance_marginalization=args.distance_marginalization,
+                sg_integration=args.sg_integration,
+                sg_order=args.sg_order,
+                sg_partition=args.sg_partition,
+                sg_bounds=args.sg_bounds,
             )
             if not args.dry_run:
                 submit_run(ini_path, submit_directory=submit_directory)

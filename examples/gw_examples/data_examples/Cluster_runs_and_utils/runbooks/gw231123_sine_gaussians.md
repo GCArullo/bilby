@@ -188,6 +188,70 @@ GW231123 NRsur + 1 SG (coherent):
 python "$REAL" --event GW231123 --likelihood gaussian --num-sine-gaussians 1 --sine-gaussian-mode coherent --maxmcmc "$MAXMCMC"
 ```
 
+### Coherent CBC and one SG with marginalization
+
+The following recovery options work with both launchers. Use the same CBC
+and SG shape priors in every bin. The example uses the default 2,000 live
+points plus 500 for the coherent SG. Remove `--dry-run` to submit.
+
+```bash
+sg_recovery_pair() {
+  local common=(--likelihood gaussian --num-sine-gaussians 1 --sine-gaussian-mode coherent
+                --maxmcmc "$MAXMCMC" --dry-run)
+  python "$REAL" --event GW231123 "${common[@]}" "$@" || return
+  python "$INJ" --base-dir "$BASE" --label-prefix GW231123_maxl_zero \
+    --injection-noise zero-gaussian "${common[@]}" "$@"
+}
+
+# Original amplitude prior. Each pair of limits selects one partial integral.
+sg_recovery_pair --sg-integration joint --sg-order 20 --sg-partition epsilon --sg-bounds 0 0.5
+sg_recovery_pair --sg-integration joint --sg-order 20 --sg-partition epsilon --sg-bounds 0.5 inf
+
+# Sample a log-uniform SG/CBC amplitude ratio with two alternative priors.
+sg_recovery_pair --sg-integration epsilon --sg-order 24 --sg-bounds 0.001 2
+sg_recovery_pair --sg-integration epsilon --sg-order 24 --sg-bounds 0.001 0.5
+
+# An independent partition of the original evidence by SG network optimal SNR.
+edges=(0 2 6 12 18 24 inf)
+for ((i=0; i<6; i++)); do
+  sg_recovery_pair --sg-integration joint --sg-order 20 --sg-partition snr \
+    --sg-bounds "${edges[i]}" "${edges[i+1]}" || break
+done
+```
+
+The injection launcher reads the MaxL sample from the local GW231123 LVK
+posterior described below. Keep the injection SG count at zero for a CBC-only
+injection. For a comparison with an archived analysis, check the strain,
+PSDs, frequency masks, calibration, start times and injection before comparing
+evidences. A fresh data-generation step can differ from the archive.
+
+With `--sg-integration joint`, Bilby integrates over luminosity distance,
+physical SG hrss and SG phase. Omit the partition and bounds for the full
+integral. The `distance` and `sg_phase` modes integrate only the named
+parameter. The `explicit` mode samples all three. The partition and direct
+epsilon modes require one shared-sky coherent SG and a Gaussian likelihood.
+
+Epsilon is the ratio of SG to CBC strain norms in the common analysis band
+(20–448 Hz here). Each squared norm sums the squared magnitudes of both
+polarizations before detector projection. The SNR cut uses only the SG,
+after projection and calibration, with the detector PSDs. Bins include
+their lower limit and exclude their upper limit. The final bin extends to
+the support of the original hrss prior.
+
+In `epsilon` mode, `sg_epsilon` replaces the independent hrss prior.
+Distance and SG phase are marginalized. Bilby reconstructs the physical
+hrss alongside the distance and phase. A direct prior with an upper bound
+of 0.5 has a different normalization and support from the low-epsilon bin.
+
+For each data set, verify all three chains and the merge in each bin.
+Average the three **linear** evidences per bin. The partial integrals already
+include the original prior density. Sum the bins within each partition
+without an extra prior-mass factor. In log space use
+`logsumexp(logZ_chains, axis=1) - log(3)` followed by `logsumexp(logZ_bins)`.
+Weight each posterior by its fraction of the total evidence. The two
+partitions independently estimate the same evidence. Report each direct
+epsilon prior separately.
+
 GW231123 NRsur + 2 SG (coherent):
 
 ```

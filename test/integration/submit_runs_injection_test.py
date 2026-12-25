@@ -111,11 +111,13 @@ def test_submit_runs_preflights_local_inputs(monkeypatch, tmp_path):
         module.submit_runs([ini_path], "bilby_pipe")
 
 
-def test_injection_duration_is_available_and_rendered_into_ini(tmp_path):
+@pytest.mark.parametrize("distance_marginalization", [False, True])
+def test_injection_duration_is_available_and_rendered_into_ini(tmp_path, distance_marginalization):
     module = load_submit_runs_injection_module()
     parser = module.build_parser()
 
     args = parser.parse_args(["--injection-duration", "12.5"])
+    args.distance_marginalization = distance_marginalization
     args.accounting_user = "acct"
     args.require_epnfs = False
     args.test_injection = False
@@ -141,6 +143,8 @@ def test_injection_duration_is_available_and_rendered_into_ini(tmp_path):
             "additional-transfer-paths=None",
             "sampler-kwargs={'nlive': 1}",
             "likelihood-type=old",
+            "distance-marginalization=False",
+            "distance-marginalization-lookup-table=old.npz",
             "extra-likelihood-kwargs=old",
             "",
         ]
@@ -178,6 +182,7 @@ def test_injection_duration_is_available_and_rendered_into_ini(tmp_path):
     )
 
     assert args.injection_duration == 12.5
+    assert f"distance-marginalization={distance_marginalization}\n" in rendered
     assert "duration=12.5\n" in rendered
 
 
@@ -611,3 +616,23 @@ def test_main_dry_run_skips_submit(monkeypatch, tmp_path):
 
     assert module.main() == 0
     assert submitted == {}
+
+
+def test_direct_epsilon_recovery_keeps_cbc_injection(monkeypatch, tmp_path):
+    module = load_submit_runs_injection_module()
+    stub_injection_staging(monkeypatch, module, tmp_path)
+    for high in ("0.5", "2"):
+        monkeypatch.setattr(sys, "argv", [
+            str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "1",
+            "--sg-integration", "epsilon", "--sg-bounds", "0.001", high,
+            "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
+        ])
+        assert module.main() == 0
+    priors = list((tmp_path / "Priors").glob("*.prior"))
+    assert len(priors) == 2
+    for prior in priors:
+        text = prior.read_text()
+        assert "sg_epsilon = LogUniform" in text and "sine_gaussian_0_hrss" not in text
+        ini = (tmp_path / "ini_files" / (prior.stem + ".ini")).read_text()
+        assert "calibration-model=CubicSpline" in ini
+        assert "'sg_mode': 'epsilon'" in ini

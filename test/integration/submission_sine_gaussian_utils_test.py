@@ -71,7 +71,8 @@ def test_effective_nlive_adds_sine_gaussian_uplifts(
     )
 
 
-def test_sine_gaussian_submission_settings_disable_distance_and_generation():
+@pytest.mark.parametrize("distance_marginalization,lookup", [(False, "old.npz"), (True, "old.npz"), (True, None)])
+def test_sine_gaussian_submission_settings(distance_marginalization, lookup):
     module = load_submission_sine_gaussian_utils_module()
     config = module.SineGaussianConfiguration(total_components=1, mode="coherent")
     ini_text = "\n".join(
@@ -80,13 +81,17 @@ def test_sine_gaussian_submission_settings_disable_distance_and_generation():
             "conversion-function=None",
             "generation-function=bilby.gw.conversion.generate_all_bbh_parameters",
             "distance-marginalization=True",
+            "likelihood-type=bilby.gw.likelihood.GravitationalWaveTransient",
         ]
     ) + "\n"
+    if lookup is not None:
+        ini_text += f"distance-marginalization-lookup-table={lookup}\n"
 
     rendered = module.apply_sine_gaussian_waveform_settings(
         ini_text,
         config,
         replace_line=replace_line,
+        distance_marginalization=distance_marginalization,
     )
 
     assert (
@@ -101,7 +106,9 @@ def test_sine_gaussian_submission_settings_disable_distance_and_generation():
         "generation-function="
         "bilby.gw.conversion.generate_all_cbc_plus_sine_gaussian_parameters\n"
     ) in rendered
-    assert "distance-marginalization=False\n" in rendered
+    assert f"distance-marginalization={distance_marginalization}\n" in rendered
+    if distance_marginalization:
+        assert "distance-marginalization-lookup-table=None\n" in rendered
 
 
 def test_sine_gaussian_distance_validation_rejects_enabled_marginalization():
@@ -110,7 +117,7 @@ def test_sine_gaussian_distance_validation_rejects_enabled_marginalization():
 
     with pytest.raises(
         ValueError,
-        match="require distance-marginalization=False",
+        match="requires GravitationalWaveTransient",
     ):
         module.validate_sine_gaussian_distance_marginalization(
             "distance-marginalization=True\n",
@@ -233,3 +240,29 @@ def test_uniform_hrss_priors_preserve_component_ordering(
         f"upper_bound_name='{first}hrss')"
     ) in prior
     assert "LogUniform" not in prior
+
+
+@pytest.mark.parametrize("mode", ["joint", "sg_phase"])
+def test_coherent_sg_integration(mode):
+    module = load_submission_sine_gaussian_utils_module()
+    config = module.SineGaussianConfiguration(total_components=1, mode="coherent")
+    ini = (
+        "frequency-domain-source-model=lal_binary_black_hole\n"
+        "conversion-function=None\ngeneration-function=None\n"
+        "distance-marginalization=True\ndistance-marginalization-lookup-table=old.npz\n"
+        "likelihood-type=bilby.gw.likelihood.GravitationalWaveTransient\n"
+    )
+    rendered = module.apply_sine_gaussian_waveform_settings(
+        ini, config, replace_line=replace_line, sg_integration=mode, sg_order=12,
+    )
+    assert "distance-marginalization=False\n" in rendered
+    assert "distance-marginalization-lookup-table=None\n" in rendered
+    assert "likelihood-type=bilby.gw.likelihood.joint_cbc_sg.JointCBCSGTransient\n" in rendered
+    assert "generation-function=bilby.gw.likelihood.joint_cbc_sg.generate_joint_parameters\n" in rendered
+    assert module.parse_template_value(module._ini_setting(rendered, "extra-likelihood-kwargs")) == dict(
+        sg_mode=mode, sg_order=12
+    )
+    with pytest.raises(ValueError):
+        module.apply_sine_gaussian_waveform_settings(
+            ini, config, replace_line=replace_line, sg_integration=mode, distance_marginalization=True,
+        )

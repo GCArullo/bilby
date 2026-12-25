@@ -144,6 +144,38 @@ noise models on the same data. The two excisions retain different
 observables, so their absolute log evidences cannot be directly compared
 to each other or to the full-data models.
 
+## Conditional likelihood on raw strain
+
+Split the raw Livingston residual `r = d − h` into the glitch interval G
+and all outside samples O. The exterior has density N(0, C_OO). With
+J = C⁻¹, the conditional Gaussian prediction for the glitch interval is
+μ = −J_GG⁻¹ J_GO r_O. Both sides of the interval enter this prediction.
+There is no pre-whitening.
+
+The conditional model uses one quadratic form over all m samples in G,
+
+    q = (r_G − μ)ᵀ J_GG (r_G − μ) = (Jr)_Gᵀ J_GG⁻¹ (Jr)_G.
+
+The primary model (`conditional_hyperbolic`) uses a single multivariate
+density proportional to exp(−α √(δ² + q)). It fits one pair α, δ. All
+samples share the same radial weight, so one large outlier can downweight
+the whole interval. The comparison (`conditional_gaussian`) uses
+N(μ, σ² J_GG⁻¹). At σ = 1 it recovers the full stationary likelihood.
+The determinant of C_OO equals det(C) det(J_GG), so the conditional
+Jacobian cancels the extra exterior determinant in both models.
+
+For the full-grid check we compute μ from the outside strain and evaluate
+the conditional density directly. For speed we use the identity
+
+    r_Oᵀ C_OO⁻¹ r_O = rᵀ J r − q.
+
+The heterodyned TaylorF2 basis projects onto the original time samples of
+(Jh)_G. The data term (Jd)_G and its solve are cached. For the waveform
+quadratic, the contiguous interval and periodic covariance make J_GG
+Toeplitz. The Gohberg–Semencul formula evaluates its inverse quadratic
+with two triangular FFT products. H1 and V1 use the fixed Gaussian PSD
+over the entire segment. The window and PSD stay fixed at every proposal.
+
 ## Verification
 
 [verify.py](verify.py) loads each config through Bilby Pipe, checks its

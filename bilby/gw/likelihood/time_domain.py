@@ -23,13 +23,18 @@ _LOG_2PI = np.log(2.0 * np.pi)
 
 def _log_scaled_bessel_second_kind_asymptotic(order, argument):
     scaled_argument = argument / order
-    eta_sqrt = np.sqrt(1.0 + scaled_argument * scaled_argument)
-    eta = eta_sqrt + np.log(scaled_argument / (1.0 + eta_sqrt))
+    eta_sqrt = np.hypot(1.0, scaled_argument)
+    # Uniform large-order expansion of exp(x) K_nu(x), DLMF 10.41.4.
+    # Rationalise x/nu - sqrt(1 + (x/nu)^2) to keep the Gaussian limit.
+    t = 1.0 / eta_sqrt
+    u1 = (3 * t - 5 * t**3) / 24
+    u2 = (81 * t**2 - 462 * t**4 + 385 * t**6) / 1152
+    u3 = (30375 * t**3 - 369603 * t**5 + 765765 * t**7 - 425425 * t**9) / 414720
     return (
-        argument
-        - order * eta
+        order * (np.arcsinh(1 / scaled_argument) - 1 / (scaled_argument + eta_sqrt))
         + 0.5 * np.log(np.pi / (2.0 * order))
-        - 0.25 * np.log1p(scaled_argument * scaled_argument)
+        - 0.5 * np.log(eta_sqrt)
+        + np.log1p((-u1 + (u2 - u3 / order) / order) / order)
     )
 
 
@@ -43,6 +48,13 @@ def _log_scaled_bessel_second_kind(order, argument):
         raise ValueError(
             "The scaled Bessel function arguments must be positive and finite"
         )
+
+    if order >= 100.0:
+        return _log_scaled_bessel_second_kind_asymptotic(order, argument)
+
+    scaled_bessel = kve(order, argument)
+    if scaled_bessel > 0.0 and np.isfinite(scaled_bessel):
+        return np.log(scaled_bessel)
 
     if argument < 0.2 * order:
         x2_over4 = 0.25 * argument * argument
@@ -68,12 +80,6 @@ def _log_scaled_bessel_second_kind(order, argument):
                 + np.log(series)
             )
 
-    if order >= 100.0:
-        return _log_scaled_bessel_second_kind_asymptotic(order, argument)
-
-    scaled_bessel = kve(order, argument)
-    if scaled_bessel > 0.0 and np.isfinite(scaled_bessel):
-        return np.log(scaled_bessel)
     return _log_scaled_bessel_second_kind_asymptotic(order, argument)
 
 
@@ -230,6 +236,16 @@ class _GohbergSemenculToeplitzInverse:
                 zeros, tail_reverse_x, fft_length
             ),
         )
+
+    def quadratic_form(self, vector):
+        """Evaluate v.T T^-1 v using just the two upper triangular products."""
+        vector = _as_1d_float_array("vector", vector)
+        if len(vector) != len(self.x):
+            raise ValueError("Gohberg-Semencul factor and target vector lengths do not agree")
+        spectrum = sf.rfft(vector, self.fft_length)
+        a = _irfft_head(self.upper_x_fft * spectrum, self.fft_length, len(vector))
+        b = _irfft_head(self.upper_tail_reverse_x_fft * spectrum, self.fft_length, len(vector))
+        return (np.dot(a, a) - np.dot(b, b)) / self.x0
 
     def matvec(self, vector, check_finite=False):
         vector = np.asarray(vector, dtype=float)

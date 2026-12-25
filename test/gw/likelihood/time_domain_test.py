@@ -14,6 +14,7 @@ from bilby.gw.likelihood.time_domain import (
     _factorized_noise_log_evidence_by_quadrature,
     _gaussian_log_likelihood_from_inner_product,
     _hyperbolic_log_likelihood_from_inner_product,
+    _log_scaled_bessel_second_kind,
     _residuals_inner_product_from_cache,
     _student_t_log_likelihood_from_inner_product,
 )
@@ -944,9 +945,15 @@ class TestTimeDomainGWTransient(unittest.TestCase):
         vector = np.sin(np.linspace(0.0, 5.0 * np.pi, len(acf)))
 
         expected = solve_toeplitz(acf, vector, check_finite=False)
-        actual = _GohbergSemenculToeplitzInverse.from_acf(acf).matvec(vector)
+        inverse = _GohbergSemenculToeplitzInverse.from_acf(acf)
+        actual = inverse.matvec(vector)
 
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+        self.assertAlmostEqual(inverse.quadratic_form(vector), np.dot(vector, expected))
+
+    def test_hyperbolic_normalisation_large_block(self):
+        # 2179 samples. Reference from the K0, K1 recurrence at 35 digits.
+        self.assertAlmostEqual(_log_scaled_bessel_second_kind(1090, 218), 1623.6906254628882, places=9)
 
     def test_gohberg_semencul_likelihood_matches_toeplitz_likelihood(self):
         toeplitz_likelihood = bilby.gw.likelihood.TimeDomainGravitationalWaveTransient(

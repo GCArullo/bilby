@@ -1,4 +1,4 @@
-"""Time-local noise models for whitened detector strain and Gaussian excision."""
+"""Time-local noise models for raw or whitened detector strain and Gaussian excision."""
 
 import numpy as np
 from scipy.fft import irfft, rfft
@@ -10,12 +10,15 @@ from .time_domain import (
     _LOG_2PI,
     TimeDomainGravitationalWaveTransient,
     _factorized_noise_log_evidence_by_quadrature,
+    _hyperbolic_log_likelihood_from_inner_product,
 )
 
 
 _WINDOW_PARAMETERS = {
     "hyperbolic": ("alpha", "delta"),
     "gaussian": ("sigma",),
+    "conditional_hyperbolic": ("alpha", "delta"),
+    "conditional_gaussian": ("sigma",),
     "excise_before_whitening": (),
     "excise_after_whitening": (),
 }
@@ -55,25 +58,49 @@ class _WindowedDetector:
         # The periodic covariance has eigenvalues fs*S/2. Count each conjugate
         # pair twice and the real modes (DC and Nyquist) once.
         eigenvalues = self.rate * psd / 2
-        self.whitener = 1 / np.sqrt(eigenvalues)
+        self.conditional = mode.startswith("conditional_")
+        if self.conditional:
+            self.precision = 1 / eigenvalues
+        else:
+            self.whitener = 1 / np.sqrt(eigenvalues)
         logs = np.log(eigenvalues)
         logdet = 2 * np.sum(logs) - logs[0] - logs[-1]
 
         count = window.stop - window.start
         self.hole_factor = None
-        if count and mode == "excise_before_whitening":
+        if count and (self.conditional or mode == "excise_before_whitening"):
             # A contiguous hole gives a Toeplitz block of the full precision Q.
-            first_column = irfft(self.whitener**2, n=self.size)[:count]
+            first_column = irfft(1 / eigenvalues, n=self.size)[:count]
             self.hole_factor = cholesky(toeplitz(first_column), lower=True)
-            # det(C_kept) = det(C) det(Q_hole).
-            logdet += 2 * np.log(np.diag(self.hole_factor)).sum()
+            # det(C_out) = det(C) det(Q_gap). With the conditional density
+            # included, det(Q_gap^-1) cancels the second determinant.
+            if not self.conditional:
+                logdet += 2 * np.log(np.diag(self.hole_factor)).sum()
         elif count and mode == "excise_after_whitening":
             # The observed variables here are the retained white coordinates.
             logdet = 0.0
 
         self.log_normalisation = -0.5 * ((self.size - count) * _LOG_2PI + logdet)
         strain = np.asarray(interferometer.strain_data.unmasked_time_domain_strain, dtype=float)
-        self.data = self.whiten(strain)
+        self.data = strain.copy() if self.conditional else self.whiten(strain)
+
+    def conditional_terms(self, residual):
+        """Gaussian exterior including the conditional Jacobian, and gap quadratic."""
+        # Set the raw gap to zero to compute the Gaussian prediction from both sides.
+        outside = residual.copy()
+        outside[self.window] = 0
+        weighted = irfft(rfft(outside) * self.precision, n=self.size)
+        power = np.dot(outside, weighted)
+        gap_power = 0.
+        if self.hole_factor is not None:
+            rhs = weighted[self.window]
+            mean = -cho_solve((self.hole_factor, True), rhs, check_finite=False)
+            power += np.dot(rhs, mean)
+            error = residual[self.window] - mean
+            # Q_gap = L L.T is the conditional precision in raw strain units.
+            projection = np.dot(self.hole_factor.T, error)
+            gap_power = np.dot(projection, projection)
+        return self.log_normalisation - 0.5 * power, gap_power
 
     def whiten(self, strain):
         if self.hole_factor is not None:
@@ -115,6 +142,11 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
       sampled pair. Supply free priors for both ``alpha`` and ``delta``.
     * ``gaussian``: a common standard deviation ``sigma`` in whitened units.
       Set ``infer_sigma=True`` to sample it.
+    * ``conditional_hyperbolic``: one multivariate hyperbolic density per
+      raw interval, with free ``alpha`` and ``delta``. The Gaussian exterior
+      predicts the conditional mean using samples on both sides.
+    * ``conditional_gaussian``: the same raw split with conditional covariance
+      scaled by ``sigma**2``. At unit scale this recovers the full Gaussian.
     * ``excise_before_whitening``: marginalise the missing strain samples
       by inpainting both data and waveform with the same precision block.
     * ``excise_after_whitening``: omit the selected whitened samples. This
@@ -153,17 +185,18 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
     ):
         if window_mode not in _WINDOW_PARAMETERS:
             raise ValueError(f"window_mode must be one of {tuple(_WINDOW_PARAMETERS)}")
-        if infer_sigma and window_mode != "gaussian":
+        self._density = window_mode.removeprefix("conditional_")
+        if infer_sigma and self._density != "gaussian":
             raise ValueError("Only a Gaussian window can infer sigma")
         self.window_mode = window_mode
         self._sampled_keys = list(_WINDOW_PARAMETERS[window_mode])
-        if window_mode == "gaussian":
+        if self._density == "gaussian":
             self.sigma = float(sigma)
             if not np.isfinite(self.sigma) or self.sigma <= 0:
                 raise ValueError("Window sigma must be positive and finite")
             if not infer_sigma:
                 self._sampled_keys = []
-        if window_mode == "hyperbolic" and priors is not None:
+        if self._density == "hyperbolic" and priors is not None:
             self._noise_priors(priors)
 
         detectors = {ifo.name for ifo in interferometers}
@@ -194,7 +227,7 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
     def meta_data(self):
         meta_data = super().meta_data
         meta_data.update(time_window=self.time_window, window_mode=self.window_mode)
-        if self.window_mode == "gaussian":
+        if self._density == "gaussian":
             meta_data.update(sigma=self.sigma, infer_sigma="sigma" in self._sampled_keys)
         return meta_data
 
@@ -223,10 +256,13 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
         response = self._detector_response_frequency_domain(
             waveform_polarizations, interferometer, parameters
         )
-        return self._detector_likelihood_caches[interferometer.name].whiten_response(response)
+        cache = self._detector_likelihood_caches[interferometer.name]
+        if cache.conditional:
+            return irfft(response, n=cache.size) * cache.rate
+        return cache.whiten_response(response)
 
     def _window_parameters(self, parameters):
-        if self.window_mode == "gaussian":
+        if self._density == "gaussian":
             sigma = parameters.get("sigma", self.sigma) if self._sampled_keys else self.sigma
             return dict(sigma=float(sigma))
         return {key: float(parameters.get(key, np.nan)) for key in self._sampled_keys}
@@ -237,13 +273,28 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
 
     def _window_log_likelihood(self, z, parameters):
         values = self._window_parameters(parameters)
-        if self.window_mode == "hyperbolic":
+        if self._density == "hyperbolic":
             return _hyperbolic_log_density_sum(z, **values)
         sigma = values["sigma"]
         return -0.5 * np.sum((z / sigma)**2) - len(z) * (np.log(sigma) + 0.5 * _LOG_2PI)
 
+    def _conditional_log_density(self, power, count, parameters):
+        # The determinant is already included in the detector normalisation.
+        values = self._window_parameters(parameters)
+        if self._density == "hyperbolic":
+            return _hyperbolic_log_likelihood_from_inner_product(power, 0., count, **values)
+        sigma = values["sigma"]
+        return -0.5 * power / sigma**2 - count * (np.log(sigma) + 0.5 * _LOG_2PI)
+
     def _compute_detector_log_likelihood(self, interferometer, residuals, parameters):
         cache = self._detector_likelihood_caches[interferometer.name]
+        if cache.conditional:
+            log_l, power = cache.conditional_terms(residuals)
+            if cache.hole_factor is not None:
+                if not self._validate_active_noise_parameters(parameters):
+                    return -np.inf
+                log_l += self._conditional_log_density(power, cache.window.stop - cache.window.start, parameters)
+            return float(log_l)
         log_l = cache.gaussian_background(residuals)
         if _WINDOW_PARAMETERS[self.window_mode] and interferometer.name in self.time_window:
             if not self._validate_active_noise_parameters(parameters):
@@ -253,13 +304,13 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
 
     def noise_log_likelihood(self):
         # Bilby requests a parameter-free value for its startup log.
-        if self.window_mode == "hyperbolic":
+        if self._density == "hyperbolic":
             return np.nan
         return super().noise_log_likelihood()
 
     def _noise_priors(self, priors):
         noise_priors = PriorDict({key: priors[key] for key in self._sampled_keys if key in priors})
-        if self.window_mode == "hyperbolic" and set(noise_priors.non_fixed_keys) != set(self._sampled_keys):
+        if self._density == "hyperbolic" and set(noise_priors.non_fixed_keys) != set(self._sampled_keys):
             raise ValueError("A hyperbolic window requires free priors for both alpha and delta")
         return noise_priors
 
@@ -273,12 +324,28 @@ class WindowedTimeDomainGravitationalWaveTransient(TimeDomainGravitationalWaveTr
             return self._noise_log_likelihood_from_parameters(parameters)
 
         caches = self._detector_likelihood_caches.values()
-        background = sum(cache.gaussian_background(cache.data) for cache in caches)
-        marked = np.concatenate([cache.data[cache.window] for cache in caches])
+        blocks = []
+        if self.window_mode.startswith("conditional_"):
+            background = 0.
+            for cache in caches:
+                outside, power = cache.conditional_terms(cache.data)
+                background += outside
+                if cache.hole_factor is not None:
+                    blocks.append((power, cache.window.stop - cache.window.start))
+            if self.window_mode == "conditional_gaussian":
+                # Centre the quadrature exponent on the exact shared scale MLE.
+                # The narrow peak can lie far above every coarse reference point.
+                total_power, count = np.sum(blocks, axis=0)
+                parameters["sigma"] = np.sqrt(total_power / count)
+        else:
+            background = sum(cache.gaussian_background(cache.data) for cache in caches)
+            marked = np.concatenate([cache.data[cache.window] for cache in caches])
 
         def window_log_likelihood(block, params):
             if not self._validate_active_noise_parameters(params):
                 return -np.inf
+            if blocks:
+                return sum(self._conditional_log_density(power, count, params) for power, count in blocks)
             return self._window_log_likelihood(marked, params)
 
         return float(background + _factorized_noise_log_evidence_by_quadrature(

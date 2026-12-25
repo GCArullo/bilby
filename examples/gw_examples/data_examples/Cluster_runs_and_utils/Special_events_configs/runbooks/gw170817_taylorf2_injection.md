@@ -5,6 +5,53 @@ for the TaylorF2 phase convention, the fixed sky position and the heterodyned
 likelihood. The analysis covers 128 s from GPS 1187008756 at 4096 Hz.
 The template starts at 23 Hz and ends at the proposed ISCO.
 
+## Conditional recovery on raw strain
+
+Use the [conditional likelihood](../../../../production_configs/gw170817_taylorf2/README.md#conditional-likelihood-on-raw-strain)
+on the original GWOSC segment and on the existing injection. In each
+dataset, `conditional_hyperbolic` fits one multivariate L1 block with
+independent log-uniform priors α ∈ [0.001, 10] and δ ∈ [0.001, 1000].
+`conditional_gaussian` fits a log-uniform σ ∈ [1, 1000] for that block.
+The exterior uses a fixed Gaussian PSD. Both runs keep all samples.
+
+The interval is [512437, 514616) on the 4096 Hz grid starting at GPS
+1187008756. It contains 99.90034% of the sum of squared unwhitened
+samples in the injection's `L1_glitch.npy`. The selection uses the LVK
+reconstruction only. It fixes the same window for both datasets.
+To reproduce the shortest interval, compute cumulative squared strain
+starting with zero. For each start, find the first end that reaches
+99.9% of the total. Among equal lengths choose the largest enclosed
+power. The best 2178-sample interval reaches 99.89993%.
+
+Stage in a fresh directory, using the TD environment with the conditional
+implementation installed. The checks run in scratch space so that the
+production worker creates its own data dump.
+
+```bash
+set -e
+CFG=$(git rev-parse --show-toplevel)/examples/gw_examples/production_configs/gw170817_taylorf2
+ROOT=$HOME/public_html/GWTC_parametric_noise/Runs/GW170817
+OUT=$ROOT/TaylorF2_conditional_$(date -u +%Y%m%d_%H%M%S)
+export PATH="$HOME/envs/bilby_TD_170817_conditional/bin:$PATH"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+mkdir -p "$OUT/real" "$OUT/injection"
+for kind in real injection; do
+    ln -s "$ROOT/TaylorF2_${kind}_20261217/data" "$OUT/$kind/data"
+    flags=(--conditional)
+    if [ "$kind" = real ]; then flags+=(--real-data); fi
+    python "$CFG/submit_injection.py" "$OUT/$kind" "${flags[@]}"
+    for mode in conditional_hyperbolic conditional_gaussian; do
+        check=$(mktemp -d "$HOME/AI_tmp_files/gw170817_check.XXXXXXXX")
+        ln -s "$OUT/$kind/data" "$check/data"
+        cp "$OUT/$kind/$mode/config.ini" "$check/"
+        (cd "$check" && python "$OUT/$kind/source/run_injection.py" --check)
+    done
+done
+for kind in real injection; do
+    (cd "$OUT/$kind/submit" && condor_submit_dag -batch-name "GW170817_conditional_$kind" "$kind.dag")
+done
+```
+
 ## What was injected
 
 * [injection.json](../../../../production_configs/gw170817_taylorf2/injection.json)

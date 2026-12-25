@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from prepare_injection import SEED, digest
-from verify import Direct, WindowedTaylorF2, analysis_input
+from verify import Direct, WindowedTaylorF2, analysis_input, check_grid
 
 
 def check(analysis, truth):
@@ -23,7 +23,7 @@ def check(analysis, truth):
             for field, value in zip(("hrss", "frequency", "Q", "time_offset", "phase_offset"), row):
                 p[f"sine_gaussian_{i}_L1_{field}"] = value
         assert analysis.sampler_kwargs["nlive"] == 2048
-    if likelihood.window_mode == "hyperbolic":
+    if likelihood.window_mode in ("hyperbolic", "conditional_hyperbolic"):
         p.update(alpha=0.15, delta=0.1)
     elif likelihood.noise_parameter_keys:
         p.update(sigma=10.)
@@ -35,6 +35,9 @@ def check(analysis, truth):
     reference = Direct.log_likelihood(likelihood, p)
     if not abs(fast - reference) < 1e-3:
         raise ValueError(f"Full-grid check failed at pilot point: {fast} vs {reference}")
+    if likelihood.window_mode.startswith("conditional_"):
+        assert likelihood._detector_likelihood_caches["L1"].window == slice(512437, 514616)
+        check_grid(likelihood.window_mode, likelihood, priors)
     if analysis.label.endswith("_stationary"):
         # With sigma=1 the auxiliary partition must cancel identically.
         pol = likelihood.waveform_generator.frequency_domain_strain(p.copy())

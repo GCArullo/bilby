@@ -97,6 +97,38 @@ class TestWindowedTimeDomain(unittest.TestCase):
         expected = 2 * outside + np.log(quad(density, 1, 2)[0])
         self.assertAlmostEqual(likelihood.noise_log_evidence(priors=dict(sigma=prior)), expected)
 
+    def test_conditional_window_given_both_sides(self):
+        window = {"L1": [0.25, 0.5]}
+        gaussian = self.likelihood("conditional_gaussian", window, infer_sigma=True)
+        hyperbolic = self.likelihood("conditional_hyperbolic", window)
+        precision = np.linalg.inv(self.cov)
+        lower = np.linalg.cholesky(precision[np.ix_(self.mask, self.mask)])
+        outside = self.cov[np.ix_(~self.mask, ~self.mask)]
+
+        def conditional(residual):
+            marginal = multivariate_normal.logpdf(residual[~self.mask], cov=outside)
+            z = np.linalg.solve(lower, precision.dot(residual)[self.mask])
+            return marginal + np.log(np.diag(lower)).sum(), z
+
+        l1, h1 = map(self.residual, self.ifos)
+        h1_logp = multivariate_normal.logpdf(h1, cov=self.cov)
+        full = h1_logp + multivariate_normal.logpdf(l1, cov=self.cov)
+        self.assertAlmostEqual(gaussian.log_likelihood(dict(self.parameters, sigma=1)), full)
+        base, z = conditional(l1)
+        expected = h1_logp + base + norm.logpdf(z, scale=2).sum()
+        self.assertAlmostEqual(gaussian.log_likelihood(dict(self.parameters, sigma=2)), expected)
+        # Integrate the radial density using the surface area of the unit 3-sphere.
+        alpha, delta = 0.3, 0.4
+        volume = 2 * np.pi**2 * quad(lambda r: r**3 * np.exp(-alpha * np.hypot(delta, r)), 0, np.inf)[0]
+        expected = h1_logp + base - alpha * np.sqrt(delta**2 + z.dot(z)) - np.log(volume)
+        self.assertAlmostEqual(hyperbolic.log_likelihood(dict(self.parameters, alpha=alpha, delta=delta)), expected)
+
+        base, z = conditional(self.data)
+        prior = bilby.core.prior.Uniform(1, 2)
+        integral = quad(lambda sigma: np.exp(norm.logpdf(z, scale=sigma).sum()), 1, 2)[0]
+        expected = multivariate_normal.logpdf(self.data, cov=self.cov) + base + np.log(integral)
+        self.assertAlmostEqual(gaussian.noise_log_evidence(priors=dict(sigma=prior)), expected)
+
     def test_before_whitening_matches_gaussian_marginal(self):
         retained = ~self.mask
         cov = self.cov[np.ix_(retained, retained)]

@@ -2,12 +2,13 @@
 
 import numpy as np
 from numpy.polynomial.chebyshev import chebvander
-from scipy.fft import rfft
-from scipy.linalg import solve_triangular
+from scipy.fft import irfft, rfft
+from scipy.linalg import cho_solve, solve_triangular
 from scipy.signal import CZT
 
 from bilby.gw.detector.calibration import Recalibrate
 from bilby.gw.likelihood import WindowedTimeDomainGravitationalWaveTransient
+from bilby.gw.likelihood.time_domain import _GohbergSemenculToeplitzInverse
 from bilby.gw.source import binary_neutron_star_frequency_sequence, sinegaussian
 from gw170817_source import GLITCH_GPS, binary_neutron_star, binary_neutron_star_sg, isco
 
@@ -86,30 +87,53 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
         self._background = 0.
         for ifo in self.interferometers:
             c = cache[ifo.name]
-            b = c.whitener[self._band]
             dt = (TIME - ifo.start_time) + ifo.time_delay_from_geocenter(RA, DEC, TIME)
             h0 = carrier * np.exp(-2j * np.pi * self._f * dt)
             h0_nodes = node_carrier * np.exp(-2j * np.pi * self._nodes * dt)
-            # Zero the white window for the cross term, or use the filled
-            # whitened data directly since (J x)_gap vanishes after inpainting.
-            z = c.data.copy()
-            if self._with_sg:
-                self._background += c.log_normalisation - 0.5 * np.dot(z, z)
-                self._background -= 0.5 * len(z[c.window]) * np.log(2 * np.pi)
+            if c.conditional:
+                # Raw data throughout. The frequency weights apply J = C^-1.
+                precision = c.precision[self._band]
+                spectrum = rfft(c.data) * c.precision
+                weighted = irfft(spectrum, n=n)
+                self._background += c.log_normalisation - 0.5 * np.dot(c.data, weighted)
+                cross = (2 / n) * spectrum[self._band].conj() * h0
+                if ifo.name == "L1":
+                    self._gap_data = weighted[win].copy()
+                    # Solve the large, fixed glitch contribution once. Only the
+                    # waveform quadratic needs the FFT inverse at each proposal.
+                    self._gap_solution = cho_solve((c.hole_factor, True), self._gap_data)
+                    self._gap_power = np.dot(self._gap_data, self._gap_solution)
+                    # Normalise the Toeplitz block to a unit diagonal before
+                    # building its Gohberg-Semencul generator in strain units.
+                    column = c.hole_factor[:, 0] * c.hole_factor[0, 0]
+                    self._gap_scale = column[0]
+                    unit = np.zeros(len(column))
+                    unit[0] = self._gap_scale
+                    first = cho_solve((c.hole_factor, True), unit)
+                    self._gap_inverse = _GohbergSemenculToeplitzInverse.from_acf_and_generator(
+                        column / self._gap_scale, first
+                    )
             else:
-                if c.hole_factor is None:
-                    z[c.window] = 0.
-                self._background += c.gaussian_background(c.data)
-            cross = (2 / n) * rfft(z)[self._band].conj() * b * h0
-            power = (2 / n) * np.cumsum(abs(b * h0)**2)
+                b = c.whitener[self._band]
+                precision = b**2
+                z = c.data.copy()
+                if self._with_sg:
+                    self._background += c.log_normalisation - 0.5 * np.dot(z, z)
+                    self._background -= 0.5 * len(z[c.window]) * np.log(2 * np.pi)
+                else:
+                    if c.hole_factor is None:
+                        z[c.window] = 0.
+                    self._background += c.gaussian_background(c.data)
+                cross = (2 / n) * rfft(z)[self._band].conj() * b * h0
+            power = (2 / n) * np.cumsum(precision * abs(h0)**2)
             linear = np.concatenate([np.dot(cross[start:stop], mat) for start, stop, mat in self._bins()])
             self._summary[ifo.name] = h0_nodes, linear, power, cross
             if ifo.name == "L1":
                 if self._with_sg:
                     self._prepare_sg(c, h0 * b, GLITCH_GPS - ifo.start_time)
                     continue
-                # Inpainting needs (C^-1 h)_gap. All other modes need (B h)_gap.
-                factor = b**2 if c.hole_factor is not None else b
+                # Raw conditional and inpainting modes both need (J h)_gap.
+                factor = precision if c.hole_factor is not None else b
                 self._local = (2 / n) * h0 * factor
 
         if self._with_sg:
@@ -127,6 +151,9 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
             projected.append(block)
         self._projected = np.concatenate(projected)
         return cache
+
+    def _gap_quadratic(self, v):
+        return self._gap_inverse.quadratic_form(v) / self._gap_scale
 
     def _bins(self):
         return zip(self._edges[:-1], self._edges[1:], self._basis)
@@ -178,6 +205,15 @@ class WindowedTaylorF2(WindowedTimeDomainGravitationalWaveTransient):
             z = (np.dot(ratio[:full], self._projected[:full]) +
                  self._rotations[last] * self._transforms[last](partial)).real
             c = self._detector_likelihood_caches[ifo.name]
+            if c.conditional:
+                # r.T J r - q is the Gaussian exterior quadratic. The conditional
+                # determinant cancels its gap determinant, already accounted for above.
+                q = self._gap_power - 2 * np.dot(self._gap_solution, z) + self._gap_quadratic(z)
+                if q <= 1e-8 * self._gap_power:
+                    v = self._gap_data - z
+                    q = np.dot(v, cho_solve((c.hole_factor, True), v, check_finite=False))
+                logl += 0.5 * q + self._conditional_log_density(q, len(z), p)
+                continue
             if c.hole_factor is not None:
                 z = solve_triangular(c.hole_factor, z, lower=True, check_finite=False)
             elif self.window_mode in ("gaussian", "hyperbolic"):

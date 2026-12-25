@@ -16,13 +16,17 @@ WIDTHS = (250, 500, 750, 1000)  # ms on each side
 def config(mode, width, tag, kind):
     # For a stationary Gaussian the window is just a partition with unit variance.
     stationary = mode == "stationary"
-    source = "excise_after_whitening" if stationary else mode
+    source = "excise_after_whitening" if stationary else mode.removeprefix("conditional_")
     text = (HERE / f"{source}.ini").read_text()
-    lo, hi = 125.389 - width / 1000, 125.389 + width / 1000
+    if mode.startswith("conditional_"):
+        # Shortest interval containing 99.9% of the unwhitened L1 glitch power.
+        bounds = f"{512437 / 4096}, {514616 / 4096}"
+    else:
+        bounds = f"{125.389 - width / 1000:.3f}, {125.389 + width / 1000:.3f}"
     treatment = "gaussian, sigma: 1.0, infer_sigma: False" if stationary else mode
-    if mode == "gaussian":
+    if source == "gaussian":
         treatment += ", infer_sigma: True"
-    args = f"{{time_window: {{L1: [{lo:.3f}, {hi:.3f}]}}, window_mode: {treatment}}}"
+    args = f"{{time_window: {{L1: [{bounds}]}}, window_mode: {treatment}}}"
     for key, value in (("label", f"GW170817_{kind}_{tag}"), ("outdir", "outdir"),
                        ("extra-likelihood-kwargs", args)):
         text, count = re.subn(rf"^{key} = .*", f"{key} = {value}", text, flags=re.M)
@@ -53,7 +57,7 @@ def sg_config(count, kind):
             + text.replace("\n}\n", f",\n{block}\n}}\n", 1))
 
 
-def stage(base, real_data=False, sine_gaussians=False):
+def stage(base, real_data=False, sine_gaussians=False, conditional=False):
     kind = "real" if real_data else "injection"
     manifest = json.loads((base / "data/manifest.json").read_text())
     if real_data:
@@ -73,6 +77,8 @@ def stage(base, real_data=False, sine_gaussians=False):
     cases.extend((mode, width, f"{mode}_{width}ms") for width in WIDTHS for mode in MODES)
     if sine_gaussians:
         cases = [("sg", count, f"sg{count}") for count in (1, 2)]
+    elif conditional:
+        cases = [(mode, None, mode) for mode in ("conditional_hyperbolic", "conditional_gaussian")]
     lines = []
     for mode, width, tag in cases:
         job = base / tag
@@ -80,7 +86,7 @@ def stage(base, real_data=False, sine_gaussians=False):
         (job / "data").symlink_to("../data", target_is_directory=True)
         ini = sg_config(width, kind) if sine_gaussians else config(mode, width, tag, kind)
         (job / "config.ini").write_text(ini)
-        memory = 16384 if mode == "excise_before_whitening" else 8192
+        memory = 16384 if conditional or mode == "excise_before_whitening" else 8192
         lines.extend([f"JOB {tag} sample.sub", f'VARS {tag} tag="{tag}" mem="{memory}"'])
     (submit / f"{kind}.dag").write_text("\n".join(lines) + "\n")
     # Each worker uses the same immutable data bundle and its own checkpoint directory.
@@ -113,6 +119,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("campaign", type=Path)
     parser.add_argument("--real-data", action="store_true", help="Use GWOSC strain from prepare_data.py")
-    parser.add_argument("--sine-gaussians", action="store_true", help="Fit one and two L1 bursts in a fresh campaign")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sine-gaussians", action="store_true", help="Fit one and two L1 bursts in a fresh campaign")
+    group.add_argument("--conditional", action="store_true", help="Fit the L1 glitch interval given the outside strain")
     args = parser.parse_args()
-    stage(args.campaign.resolve(), args.real_data, args.sine_gaussians)
+    stage(args.campaign.resolve(), args.real_data, args.sine_gaussians, args.conditional)

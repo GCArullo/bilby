@@ -59,8 +59,7 @@ def proposals(priors):
         yield priors.sample()
 
 
-def check(mode):
-    likelihood, priors = build(mode)
+def check_grid(mode, likelihood, priors):
     assert isinstance(likelihood, WindowedTaylorF2) and likelihood.window_mode == mode
     assert likelihood.interferometers.start_time == 1187008756
     assert np.isfinite(likelihood.noise_log_evidence(priors))
@@ -90,6 +89,6 @@ if __name__ == "__main__":
             os.chdir(work)
             Path("data").symlink_to(HERE / "data", target_is_directory=True)
             for mode in ("hyperbolic", "gaussian", "excise_before_whitening", "excise_after_whitening"):
-                check(mode)
+                check_grid(mode, *build(mode))
         finally:
             os.chdir(original)

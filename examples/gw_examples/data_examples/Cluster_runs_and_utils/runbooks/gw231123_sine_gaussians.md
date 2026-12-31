@@ -256,6 +256,76 @@ functions written by the runbook. For example, set
 or `sine_gaussian_0_intrinsic_epsilon = bilby.gw.prior.Quadratures(sigma=2)`.
 Pair Quadratures with independent uniform phases on $[-\pi,\pi]$ for every SG.
 
+#### GW231123 intrinsic CBC+1SG runs of 31 December 2026
+
+We fit the H1 and L1 data with NRSur7dq4 and one coherent SG sharing
+the CBC sky and distance. Each row below uses the observed strain
+(`real`), the archived maximum-likelihood CBC-only injection in zero
+noise (`zero`) and that injection in Gaussian noise (`gauss351522`).
+The four recoveries for each data set use identical detector strain.
+The SG enters only in recovery.
+
+| Manifest variant | Intrinsic amplitude arguments | Distance prior |
+| --- | --- | --- |
+| `Uniform_USF` | `--sg-prior Uniform --sg-bounds 0 10` | UniformSourceFrame, Planck15 |
+| `Quadratures_USF` | `--sg-prior Quadratures --sg-sigma 2` | UniformSourceFrame, Planck15 |
+| `Uniform_flatDL` | `--sg-prior Uniform --sg-bounds 0 10` | Uniform in luminosity distance |
+| `Quadratures_flatDL` | `--sg-prior Quadratures --sg-sigma 2` | Uniform in luminosity distance |
+
+Use the following recovery options with one row's amplitude arguments.
+
+```bash
+--likelihood gaussian --sine-gaussian-mode coherent --num-sine-gaussians 1 \
+--sg-integration intrinsic --sg-marginalize all --sg-order 24
+```
+
+Both distance priors cover 10 to 20,000 Mpc. For a fresh flat-distance
+recovery replace only the distance entry in a copy of the recovery
+prior before creating the data dump.
+
+```python
+luminosity_distance = Uniform(name='luminosity_distance', minimum=10.0, maximum=20000.0, unit='Mpc')
+```
+
+The joint likelihood integrates distance, intrinsic amplitude and SG
+phase. Leave Bilby’s native marginalizations off. Keep the 20–448 Hz
+band and three independent Dynesty chains per analysis with 2,500 live
+points, `naccept=60`, `maxmcmc=5000`, `npool=8` and `dlogz=0.1`.
+
+To replay one of the 36 chains on CIT, choose a data set, variant and
+zero-based chain index. Use a fresh `REPLAY` directory in an eight-CPU
+allocation. The saved INI and dump together fix the recovery priors,
+calibration and detector data. Regenerating noise from a seed alone
+does not guarantee the same strain.
+
+```bash
+campaign="$HOME/public_html/GW231123/sine_gaussians/Runs_intrinsic_20261231"
+manifest="$campaign/launch_manifest.json"
+data=zero
+variant=Quadratures_USF
+chain=0
+row=$(jq -ce --arg d "$data" --arg v "$variant" \
+  '.runs[] | select(.data==$d and .variant==$v)' "$manifest")
+cell=$(jq -er '.cell' <<< "$row")
+seed=$(jq -er ".seeds[$chain]" <<< "$row")
+image=$(jq -er '.image' "$manifest")
+ini=$(jq -er '.ini' "$cell/staging.json")
+dump=$(jq -er '.dump' "$cell/staging.json")
+mkdir "${REPLAY:?choose a fresh output directory}" && (
+  cd "$REPLAY" || exit 1
+  apptainer exec --cleanenv --bind /home:/home \
+    --env OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,MKL_NUM_THREADS=1 \
+    "/osdf/${image#osdf:///}" bilby_pipe_analysis "$ini" \
+    --outdir out --label replay --data-dump-file "$dump" \
+    --detectors H1 --detectors L1 --sampler dynesty --sampling-seed "$seed"
+)
+```
+
+Check each chain and the merged result separately. Use the CBC-only
+reference with the same strain and distance prior when computing a
+Bayes factor. The four prior choices define separate models. Never sum
+their evidences.
+
 #### Marginalization with a common distance
 
 Both launchers accept `--sg-marginalize` with `--sg-integration intrinsic`.

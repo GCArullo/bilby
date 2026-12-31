@@ -103,7 +103,7 @@ python "$REAL" --event GW231123 --likelihood gaussian --num-sine-gaussians 1 --s
 
 ### Coherent SG amplitude options
 
-Both recovery launchers support three amplitude parametrizations. Keep
+Both recovery launchers support four amplitude parametrizations. Keep
 `--sine-gaussian-mode coherent` for the common CBC sky and polarization.
 
 | Amplitude | Runbook option | Distance dependence |
@@ -111,6 +111,7 @@ Both recovery launchers support three amplitude parametrizations. Keep
 | Independent physical hrss | `--sg-integration explicit` (default) | Only the CBC scales with distance. The one-SG `joint` mode integrates the same physical priors. |
 | Relative strain norm | `--sg-integration epsilon` | One SG scales with the CBC norm, including its dependence on the binary parameters. |
 | Intrinsic coefficient | `--sg-integration intrinsic` | The CBC and every SG share one inverse distance. Each SG has its own fixed template normalization. |
+| Intrinsic mass-scaled coefficient | `--sg-integration intrinsic_mass_scaled` | The CBC and each SG share the factor $GM_{\rm det}/(c^2 d_L)$. |
 
 For any positive number of coherent SGs, `intrinsic` uses
 
@@ -130,12 +131,59 @@ be degenerate with $\epsilon_i$. By default Bilby integrates over distance
 and the phase of SG 0 and samples the remaining phases. The posterior
 includes each physical hrss.
 
+#### Intrinsic mass-scaled amplitude
+
+Use `--sg-integration intrinsic_mass_scaled` or set `sg_mode` to
+`intrinsic_mass_scaled` in `extra-likelihood-kwargs`. Give each coherent
+SG a `sine_gaussian_i_mass_scaled_epsilon` prior. This coefficient
+replaces the amplitude. It is the zero-phase plus-polarization peak in
+units of the binary's gravitational radius divided by luminosity distance.
+
+$$
+h = \frac{GM_{\rm det}}{c^2 d_L}
+    \left[\hat h_{\rm CBC}+\sum_i\epsilon_i^M\hat h_{{\rm SG},i}\right],
+\qquad
+h_{{\rm rss},i}=\epsilon_i^M\frac{GM_{\rm det}}{c^2 d_L}
+ \sqrt{\frac{Q_i(1+e^{-Q_i^2})}{4\sqrt{\pi}\,f_i}}.
+$$
+
+The CBC generator already includes its amplitude scale. Bilby uses the
+detector-frame total mass $M_{\rm det}=m_1+m_2$ for the SG and leaves
+the CBC unchanged. The square root is the time-domain norm of the
+unit-peak Gaussian-windowed cosine with $\tau_i=Q_i/(\sqrt{2}\pi f_i)$.
+We retain the existing equal per-polarization hrss and frequency-domain
+phase rotation, including at low $Q$. The coefficient sets the reference
+peak before phase rotation. It is neither an SNR ratio nor a bound on
+the relative SG power.
+
+At fixed mass and SG shape, divide the old intrinsic bounds or Gaussian
+standard deviation by $K=h_{\rm rss}(\epsilon^M=1)/h_{\rm rss}(\epsilon^{\rm int}=1)$
+to match the physical prior. At $M_{\rm det}=293.916\,M_\odot$,
+$Q=6.5$ and $f=54$ Hz, $K\simeq183$. The examples below roughly match
+the earlier scales at that reference point. A fixed prior on $\epsilon^M$
+changes the physical prior across masses and shapes. For example, at
+fixed $\epsilon^M$ and distance a larger mass or longer burst generally
+gives a larger hrss. Check the implied SG SNR distribution before choosing
+a scale. Keep the CBC-only comparison at the same distance prior.
+
+```bash
+common=(--likelihood gaussian --sine-gaussian-mode coherent --num-sine-gaussians 1
+        --sg-integration intrinsic_mass_scaled --sg-marginalize all --sg-order 24 --dry-run)
+python "$REAL" --event GW231123 "${common[@]}" --sg-bounds 0 0.05
+python "$INJ" --base-dir "$BASE" --injection-noise zero-gaussian "${common[@]}" --sg-prior Quadratures --sg-sigma 0.01
+```
+
+Both launchers accept either prior and any positive number of shared-sky
+SGs. The injection waveform is unchanged. Check `sg_mode`, `sg_integrated`
+and `sg_amplitude_prior` in the likelihood metadata. The posterior includes
+the physical hrss for each SG.
+
 #### Intrinsic amplitude priors
 
-Only `--sg-integration intrinsic` defaults to **Uniform**. The independent
+Both intrinsic modes default to **Uniform**. The independent
 hrss and relative norm options retain their previous defaults. The prior
 selection affects recovery only. Choose the bounds or scale explicitly.
-The numerical values below are examples.
+The numerical values below are examples for the original `intrinsic` mode.
 
 | Recovery arguments | Prior per SG |
 | --- | --- |
@@ -241,7 +289,7 @@ their evidences.
 
 #### Marginalization with a common distance
 
-Both launchers accept `--sg-marginalize` with `--sg-integration intrinsic`.
+Both launchers accept `--sg-marginalize` with either intrinsic mode.
 The INI equivalent is `sg_marginalize` in `extra-likelihood-kwargs`.
 
 | Selection | Parameters integrated out |

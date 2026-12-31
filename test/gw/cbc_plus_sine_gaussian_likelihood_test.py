@@ -291,6 +291,60 @@ def test_intrinsic_sg_common_distance(count):
         assert total == pytest.approx(explicit.log_likelihood_ratio(row), abs=1e-8)
 
 
+def test_mass_scaled_sg():
+    from lal import MRSUN_SI, PC_SI
+    from bilby.gw.likelihood.joint_cbc_sg import D, H, JointCBCSGTransient
+    from bilby.gw.prior import Quadratures
+
+    ifos, generator, physical = _setup()
+    point = {k: v for k, v in physical.items() if not k.startswith("mass_")}
+    point.pop(H)
+    point.update(chirp_mass=bilby.gw.conversion.component_masses_to_chirp_mass(36., 29.), mass_ratio=29. / 36.)
+    priors = {D: bilby.core.prior.Uniform(800, 1200, name=D)}
+    units = {}
+    for i, (q, f) in enumerate(((.7, 85.), (8., 120.))):
+        prefix = f"sine_gaussian_{i}_"
+        # Integrate the squared time-domain unit cosine, including its negative-frequency lobe.
+        tau = q / (np.sqrt(2) * np.pi * f)
+        norm = tau * quad(lambda x: np.exp(-2*x*x) * np.cos(2*np.pi*f*tau*x)**2, -10., 10.)[0]
+        units[prefix] = 65. * MRSUN_SI / (1.e9 * PC_SI) * np.sqrt(norm)
+        for field, value in dict(Q=q, frequency=f, time_offset=.01, phase_offset=.4 + i).items():
+            point[prefix + field] = physical[prefix + field] = value
+            priors[prefix + field] = bilby.core.prior.DeltaFunction(value, name=prefix + field)
+        point[prefix + "mass_scaled_epsilon"] = .03
+        physical[prefix + "hrss"] = .03 * units[prefix]
+        priors[prefix + "phase_offset"] = bilby.core.prior.Uniform(-np.pi, np.pi)
+    reference = generator.frequency_domain_strain(physical)
+    wave = generator.frequency_domain_strain({**point, D: 2000., H: 1.e-19})
+    for pol in ("plus", "cross"):
+        np.testing.assert_allclose(2 * wave[pol], reference[pol], rtol=1.e-9, atol=1.e-34)
+
+    # At fixed masses and shapes the two models agree if each prior is rescaled.
+    for marginalize, gaussian in [(None, False), ("all", False), ("all", True)]:
+        values = []
+        for mode, field in [("intrinsic", "intrinsic_epsilon"), ("intrinsic_mass_scaled", "mass_scaled_epsilon")]:
+            p = {k: v for k, v in point.items() if k != D and not k.endswith("epsilon")}
+            pri = priors.copy()
+            for prefix, unit in units.items():
+                scale = unit / 1.e-23 if mode == "intrinsic" else 1.
+                key = prefix + field
+                if gaussian:
+                    pri[key] = Quadratures(.02 * scale, name=key)
+                else:
+                    pri[key] = bilby.core.prior.Uniform(0., .1 * scale, name=key)
+                if marginalize is None:
+                    p[key] = .03 * scale
+                if marginalize or prefix == "sine_gaussian_0_":
+                    del p[prefix + "phase_offset"]
+            like = JointCBCSGTransient(ifos, generator, pri, sg_mode=mode, sg_marginalize=marginalize)
+            values.append(like.log_likelihood_ratio(p))
+            draw = like.generate_posterior_sample_from_marginalized_likelihood(p)
+            if mode == "intrinsic_mass_scaled":
+                for prefix, unit in units.items():
+                    assert draw[prefix + "hrss"] * draw[D] / (1000. * unit) == pytest.approx(draw[prefix + field])
+        assert values[0] == pytest.approx(values[1], abs=1.e-8)
+
+
 def test_intrinsic_marginalization_subsets():
     from scipy.special import logsumexp, roots_legendre
     from bilby.gw.likelihood.joint_cbc_sg import D, H, P, JointCBCSGTransient

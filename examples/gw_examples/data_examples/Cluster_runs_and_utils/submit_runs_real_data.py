@@ -22,6 +22,7 @@ from container_creation.submission_container_utils import (
     resolve_container_image,
 )
 from submission_sine_gaussian_utils import (
+    INTRINSIC_SG_MODES,
     JOINT_SG_MODES,
     add_sine_gaussian_arguments,
     apply_sine_gaussian_waveform_settings,
@@ -488,6 +489,7 @@ def render_prior(
     sine_gaussian_hrss_prior: str = "loguniform",
     epsilon_bounds=None,
     intrinsic_bounds=None,
+    mass_scaled=False,
     sg_prior=None,
     sg_sigma=None,
 ) -> str:
@@ -505,6 +507,7 @@ def render_prior(
         hrss_prior=sine_gaussian_hrss_prior,
         epsilon_bounds=epsilon_bounds,
         intrinsic_bounds=intrinsic_bounds,
+        mass_scaled=mass_scaled,
         sg_prior=sg_prior,
         sg_sigma=sg_sigma,
     )
@@ -976,7 +979,8 @@ def prepare_run(
             sg_only=sg_only,
             sine_gaussian_hrss_prior=sine_gaussian_hrss_prior,
             epsilon_bounds=sg_bounds if sg_integration == "epsilon" else None,
-            intrinsic_bounds=sg_bounds if sg_integration == "intrinsic" else None,
+            intrinsic_bounds=sg_bounds if sg_integration in INTRINSIC_SG_MODES else None,
+            mass_scaled=sg_integration == "intrinsic_mass_scaled",
             sg_prior=sg_prior,
             sg_sigma=sg_sigma,
         ),

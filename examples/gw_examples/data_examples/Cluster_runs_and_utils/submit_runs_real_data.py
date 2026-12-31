@@ -488,6 +488,8 @@ def render_prior(
     sine_gaussian_hrss_prior: str = "loguniform",
     epsilon_bounds=None,
     intrinsic_bounds=None,
+    sg_prior=None,
+    sg_sigma=None,
 ) -> str:
     nu_prior_block = ""
     if include_nu_priors:
@@ -503,6 +505,8 @@ def render_prior(
         hrss_prior=sine_gaussian_hrss_prior,
         epsilon_bounds=epsilon_bounds,
         intrinsic_bounds=intrinsic_bounds,
+        sg_prior=sg_prior,
+        sg_sigma=sg_sigma,
     )
     if sg_only:
         # Keep the reference epoch and sky priors: fixing these would change
@@ -906,6 +910,8 @@ def prepare_run(
     sg_points=None,
     sg_partition=None,
     sg_bounds=None,
+    sg_prior=None,
+    sg_sigma=None,
 ) -> Path:
     waveform_suffix = (
         sine_gaussian_config.label_suffix + approximant_suffix + detector_suffix
@@ -918,7 +924,7 @@ def prepare_run(
         waveform_suffix += "_distmarg"
     elif sg_integration in JOINT_SG_MODES:
         waveform_suffix += sg_integration_suffix(
-            sg_integration, sg_order, sg_partition, sg_bounds, sg_marginalize, sg_points
+            sg_integration, sg_order, sg_partition, sg_bounds, sg_marginalize, sg_points, sg_prior, sg_sigma
         )
     if hypothesis == "student":
         run_band_count = band_count
@@ -971,6 +977,8 @@ def prepare_run(
             sine_gaussian_hrss_prior=sine_gaussian_hrss_prior,
             epsilon_bounds=sg_bounds if sg_integration == "epsilon" else None,
             intrinsic_bounds=sg_bounds if sg_integration == "intrinsic" else None,
+            sg_prior=sg_prior,
+            sg_sigma=sg_sigma,
         ),
         encoding="utf-8",
     )
@@ -1186,6 +1194,8 @@ def main() -> int:
                 sg_points=args.sg_points,
                 sg_partition=args.sg_partition,
                 sg_bounds=args.sg_bounds,
+                sg_prior=args.sg_prior,
+                sg_sigma=args.sg_sigma,
             )
             if not args.dry_run:
                 submit_run(ini_path, submit_directory=submit_directory)

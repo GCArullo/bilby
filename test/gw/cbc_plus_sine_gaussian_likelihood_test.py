@@ -338,6 +338,17 @@ def test_intrinsic_marginalization_subsets():
         assert all(priors[k].is_in_prior_range(draw[k]) for k in keys)
         assert draw[H] * draw[D] / 1.e-20 == pytest.approx(draw[amp])
 
+    # A wider uniform prior should change the normalization alone when its
+    # additional support is far outside the measurable signal range.
+    values = []
+    for high in (20., 1000.):
+        priors[amp] = bilby.core.prior.Uniform(0., high, name=amp)
+        like = JointCBCSGTransient(ifos, generator, priors.copy(), sg_mode="intrinsic", sg_marginalize="all")
+        values.append(like.log_likelihood_ratio(reduced) + np.log(high))
+        draw = like.generate_posterior_sample_from_marginalized_likelihood(reduced)
+        assert 0 < draw[amp] < high
+    assert values[0] == pytest.approx(values[1], abs=1.e-6)
+
 
 def test_joint_intrinsic_overlapping_bursts():
     from pandas import DataFrame
@@ -381,3 +392,70 @@ def test_joint_intrinsic_overlapping_bursts():
     assert np.all(post[second] <= post[amp])
     for k in like.meta_data["sg_integrated"]:
         assert post[k].nunique() == 3 and not priors[k].is_fixed
+
+
+def test_intrinsic_gaussian_quadratures():
+    from scipy.special import logsumexp, roots_hermitenorm
+    from bilby.gw.likelihood.joint_cbc_sg import D, H, P, JointCBCSGTransient
+    from bilby.gw.prior import Quadratures
+
+    ifos, generator, point = _setup()
+    point.pop(H)
+    point.pop(P)
+    priors = {D: bilby.core.prior.Uniform(800, 1200, name=D)}
+    for i, sigma in enumerate((.1, .14)):
+        prefix = f"sine_gaussian_{i}_"
+        amp = prefix + "intrinsic_epsilon"
+        priors[amp] = Quadratures(sigma=sigma, name=amp)
+        priors[prefix + "phase_offset"] = bilby.core.prior.Uniform(-np.pi, np.pi, name=prefix + "phase_offset")
+        for field, value in dict(frequency=120. + 2 * i, time_offset=.01 + .001 * i, Q=8.).items():
+            point[prefix + field] = value
+            priors[prefix + field] = bilby.core.prior.DeltaFunction(value, name=prefix + field)
+    x = np.array([0., .1, .5, .99])
+    np.testing.assert_allclose(priors[amp].cdf(priors[amp].rescale(x)), x)
+    assert quad(priors[amp].prob, 0, np.inf)[0] == pytest.approx(1.)
+    with pytest.raises(ValueError, match="sigma"):
+        Quadratures(0)
+    like = JointCBCSGTransient(ifos, generator, priors.copy(), sg_mode="intrinsic", sg_marginalize="amplitude_phase")
+    assert like.analytic_quadratures and like.sg_points is None
+
+    # Recover the quadratic log likelihood from direct strain evaluations,
+    # independently of the complex Gram matrix and its eigendecomposition.
+    explicit = bilby.gw.likelihood.GravitationalWaveTransient(ifos, generator)
+
+    def evaluate(coords):
+        p = point.copy()
+        for i, (x, y) in enumerate(coords.reshape(2, 2)):
+            prefix = f"sine_gaussian_{i}_"
+            sigma = priors[prefix + "intrinsic_epsilon"].sigma
+            p[prefix + "hrss"] = sigma * np.hypot(x, y) * 1.e-23
+            p[prefix + "phase_offset"] = np.arctan2(y, x)
+        return explicit.log_likelihood_ratio(p)
+
+    origin = evaluate(np.zeros(4))
+    axes = np.eye(4)
+    gradient = np.array([(evaluate(a) - evaluate(-a)) / 2 for a in axes])
+    hessian = np.array([[evaluate(a + b) - evaluate(a) - evaluate(b) + origin for b in axes] for a in axes])
+    x, w = roots_hermitenorm(20)
+    coords = np.array(np.meshgrid(*([x] * 4))).reshape(4, -1)
+    weights = np.prod(np.meshgrid(*([w / np.sqrt(2 * np.pi)] * 4)), axis=0).ravel()
+    values = origin + np.einsum("i,ik->k", gradient, coords)
+    values += .5 * np.einsum("ik,ij,jk->k", coords, hessian, coords)
+    assert like.log_likelihood_ratio(point) == pytest.approx(logsumexp(values, b=weights), abs=1.e-8)
+
+    # Two coincident Gaussian bursts have the same distribution as a single
+    # burst with their variances added, also after distance integration.
+    for key in list(point):
+        if key.startswith("sine_gaussian_1_"):
+            point[key] = point[key.replace("_1_", "_0_")]
+    both = JointCBCSGTransient(ifos, generator, priors.copy(), sg_mode="intrinsic", sg_marginalize="all")
+    first = {k: v for k, v in priors.items() if not k.startswith("sine_gaussian_1_")}
+    key = "sine_gaussian_0_intrinsic_epsilon"
+    first[key] = Quadratures(sigma=np.hypot(.1, .14), name=key)
+    single = JointCBCSGTransient(ifos, generator, first, sg_mode="intrinsic", sg_marginalize="all")
+    reduced = {k: v for k, v in point.items() if k != D}
+    one = {k: v for k, v in reduced.items() if not k.startswith("sine_gaussian_1_")}
+    assert both.log_likelihood_ratio(reduced) == pytest.approx(single.log_likelihood_ratio(one), abs=1.e-9)
+    draw = both.generate_posterior_sample_from_marginalized_likelihood(reduced)
+    assert 800 <= draw[D] <= 1200
+    assert draw[H] * draw[D] / 1.e-20 == pytest.approx(draw[key])

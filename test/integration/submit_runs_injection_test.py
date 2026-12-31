@@ -645,7 +645,7 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
     stub_injection_staging(monkeypatch, module, tmp_path)
     monkeypatch.setattr(sys, "argv", [
         str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "3",
-        "--sg-integration", "intrinsic", "--sg-bounds", "0.1", "1000",
+        "--sg-integration", "intrinsic", "--sg-prior", "LogUniform", "--sg-bounds", "0.1", "1000",
         "--sg-marginalize", "all", "--sg-points", "131072",
         "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
     ])
@@ -659,3 +659,21 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
     assert "'sg_mode': 'intrinsic'" in ini and "generate_joint_parameters" in ini
     assert "'sg_marginalize': 'all'" in ini and "'sg_points': 131072" in ini
     assert "_all_n131072_" in prior.stem
+
+
+def test_intrinsic_amplitude_priors(monkeypatch, tmp_path):
+    module = load_submit_runs_injection_module()
+    stub_injection_staging(monkeypatch, module, tmp_path)
+    common = [
+        str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "2",
+        "--sg-integration", "intrinsic", "--sg-marginalize", "all",
+        "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
+    ]
+    for options in (["--sg-bounds", "0", "10"], ["--sg-prior", "Quadratures", "--sg-sigma", "2"]):
+        monkeypatch.setattr(sys, "argv", common + options)
+        assert module.main() == 0
+    uniform, = (tmp_path / "Priors").glob("*_Uniform_*.prior")
+    quadratures, = (tmp_path / "Priors").glob("*_Quadratures_sigma2p0_*.prior")
+    assert uniform.read_text().count("_intrinsic_epsilon = Uniform(") == 2
+    assert quadratures.read_text().count("_intrinsic_epsilon = bilby.gw.prior.Quadratures(") == 2
+    assert quadratures.read_text().count("sigma=2.0)") == 2

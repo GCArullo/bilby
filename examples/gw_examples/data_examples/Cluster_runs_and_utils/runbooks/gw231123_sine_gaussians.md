@@ -217,26 +217,44 @@ be degenerate with $\epsilon_i$. By default Bilby integrates over distance
 and the phase of SG 0 and samples the remaining phases. The posterior
 includes each physical hrss.
 
-The example bounds reproduce the original hrss limits **at 1 Gpc only**.
-Choose finite positive bounds explicitly. The first coefficient is log-uniform
-on these bounds. As in the original multi-SG prior, each later coefficient
-is conditionally log-uniform between the lower limit and the preceding
-coefficient. The injection waveform and its amplitude convention are unchanged.
+#### Intrinsic amplitude priors
+
+Only `--sg-integration intrinsic` defaults to **Uniform**. The independent
+hrss and relative norm options retain their previous defaults. The prior
+selection affects recovery only. Choose the bounds or scale explicitly.
+The numerical values below are examples.
+
+| Recovery arguments | Prior per SG |
+| --- | --- |
+| `--sg-bounds 0 10` or `--sg-prior Uniform --sg-bounds 0 10` | Independent uniform coefficients on $[0,10]$. The lower bound can be zero. |
+| `--sg-prior Quadratures --sg-sigma 2` | Independent $x_i,y_i\sim\mathcal N(0,\sigma^2)$ with $\sigma=2$ per component. No amplitude cut. |
+| `--sg-prior LogUniform --sg-bounds 0.1 1000` | Previous intrinsic prior. The first coefficient is log-uniform on these bounds and each subsequent one is conditionally log-uniform up to the preceding coefficient. |
+
+When replaying earlier intrinsic commands, add `--sg-prior LogUniform`
+to reproduce their prior. Saved prior files already specify the distribution.
+The bounds $[0.1,1000]$ correspond to the old physical hrss limits at 1 Gpc only.
+For Uniform and Quadratures the SG labels are exchangeable. No amplitude
+ordering is imposed.
 
 ```bash
 common=(--likelihood gaussian --sine-gaussian-mode coherent --num-sine-gaussians 3
-        --sg-integration intrinsic --sg-order 24 --sg-bounds 0.1 1000 --dry-run)
-python "$REAL" --event GW231123 "${common[@]}"
-python "$INJ" --base-dir "$BASE" --injection-noise zero-gaussian "${common[@]}"
+        --sg-integration intrinsic --sg-order 24 --sg-marginalize all --dry-run)
+python "$REAL" --event GW231123 "${common[@]}" --sg-bounds 0 10
+python "$INJ" --base-dir "$BASE" --injection-noise zero-gaussian "${common[@]}" --sg-bounds 0 10
+python "$REAL" --event GW231123 "${common[@]}" --sg-prior Quadratures --sg-sigma 2
+python "$INJ" --base-dir "$BASE" --injection-noise zero-gaussian "${common[@]}" --sg-prior Quadratures --sg-sigma 2
 ```
 
 For a hand-written Bilby Pipe INI, use `likelihood-type=JointCBCSGTransient`,
 `frequency-domain-source-model=bilby.gw.source.cbc_plus_sine_gaussians`
-and `extra-likelihood-kwargs={'sg_mode': 'intrinsic', 'sg_order': 24}`.
+and `extra-likelihood-kwargs={'sg_mode': 'intrinsic', 'sg_marginalize': 'all', 'sg_order': 24}`.
 Disable native marginalizations. Replace each independent hrss prior with
 the corresponding indexed coefficient prior, starting at index 0. Leave
 the conversion and generation functions at their defaults or use the
-functions written by the runbook.
+functions written by the runbook. For example, set
+`sine_gaussian_0_intrinsic_epsilon = Uniform(minimum=0, maximum=10)`
+or `sine_gaussian_0_intrinsic_epsilon = bilby.gw.prior.Quadratures(sigma=2)`.
+Pair Quadratures with independent uniform phases on $[-\pi,\pi]$ for every SG.
 
 #### Marginalization with a common distance
 
@@ -255,7 +273,7 @@ to either the real-data or the CBC-only injection recovery command.
 
 ```bash
 --likelihood gaussian --sine-gaussian-mode coherent --num-sine-gaussians 1 \
---sg-integration intrinsic --sg-bounds 0.1 1000 --sg-marginalize all --sg-order 24
+--sg-integration intrinsic --sg-bounds 0 10 --sg-marginalize all --sg-order 24
 ```
 
 To sample only the SG phases within this block, use
@@ -263,20 +281,35 @@ To sample only the SG phases within this block, use
 the coefficient and distance priors. The posterior reconstructs both
 quantities and the corresponding physical hrss. SG frequencies, quality factors
 and time offsets, CBC coalescence time and orbital phase remain sampled.
-The uniform phase of SG 0 can be integrated analytically at fixed values
-of all the other parameters. For one SG, Bilby integrates the selected
+
+**Quadratures** uses $\epsilon_i e^{i\phi_i}=x_i+i y_i$. In polar
+coordinates the radius has density
+$p(\epsilon_i)=\epsilon_i\exp[-\epsilon_i^2/(2\sigma^2)]/\sigma^2$ for
+$\epsilon_i\geq0$. With `all` or `amplitude_phase`, Bilby evaluates the
+normalized Gaussian integral over all $2N$ components analytically,
+including every overlap and the determinant factor. The `all` setting
+leaves a one-dimensional distance integral controlled by `--sg-order`.
+Reconstruction draws the distance if integrated and then draws the
+correlated Gaussian components at that distance. Both settings omit
+`--sg-points`. If phases are sampled while radii are integrated, the
+integral uses Sobol points even for one SG.
+
+For **Uniform** and **LogUniform**, the uniform phase of SG 0 can be integrated
+analytically at fixed values of all the other parameters. For one SG, Bilby integrates the selected
 scales by Gauss–Legendre quadrature (`--sg-order` per panel) and draws
 continuous posterior values by rejection sampling and a conditional von
 Mises draw for the phase.
 
-For multiple SGs, marginalizing amplitudes or phases uses a fixed scrambled
+Outside the analytic Quadratures case, marginalizing amplitudes or phases
+for multiple SGs uses a fixed scrambled
 Sobol sequence for the remaining integral, including distance if selected.
 The network inner products include every CBC–SG and SG–SG overlap. The
-coefficient transform uses the ordered conditional priors above. Posterior
+coefficient transform uses the selected priors above. Posterior
 reconstruction resamples joint importance weights with a fresh scramble
 and draws the first phase conditionally when integrated.
 
-This multi-SG integral is approximate. Use `--sg-points` (`sg_points` in
+The Sobol integral is approximate. Broad independent Uniform priors can
+give very few points with all amplitudes near zero. Use `--sg-points` (`sg_points` in
 the INI, a power of two, default 65536) to control its resolution. Check
 `likelihood.sg_quadrature_diagnostics(parameters)` at representative
 points. It reports the change in log likelihood from half to all points

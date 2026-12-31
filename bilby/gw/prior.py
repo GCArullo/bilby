@@ -580,6 +580,42 @@ class ConditionalChiUniformSpinMagnitude(ConditionalLogUniform):
         return instantiation_dict
 
 
+class Quadratures(Prior):
+    """Radius of two independent zero-mean Gaussian SG quadratures.
+
+    Pair with a uniform phase on [-pi, pi]. The dimensionless intrinsic
+    coefficient has a Rayleigh distribution. Sigma is the standard deviation
+    of each Cartesian component.
+    """
+
+    def __init__(self, sigma, name=None, latex_label=None, unit=None, boundary=None):
+        if not np.isfinite(sigma) or sigma <= 0:
+            raise ValueError("Quadratures requires finite positive sigma")
+        super().__init__(minimum=0., name=name, latex_label=latex_label, unit=unit, boundary=boundary)
+        self.sigma = float(sigma)
+
+    @xp_wrap
+    def rescale(self, val, *, xp=None):
+        with np.errstate(divide="ignore"):
+            return self.sigma * xp.sqrt(-2 * xp.log1p(-xp.asarray(val)))
+
+    @xp_wrap
+    def cdf(self, val, *, xp=None):
+        x = xp.maximum(xp.asarray(val) / self.sigma, 0.)
+        return -xp.expm1(-0.5 * x**2)
+
+    @xp_wrap
+    def ln_prob(self, val, *, xp=None):
+        x = xp.asarray(val) / self.sigma
+        valid = (x > 0) & xp.isfinite(x)
+        x = xp.where(valid, x, 1.)
+        return xp.where(valid, xp.log(x) - np.log(self.sigma) - 0.5 * x**2, -np.inf)
+
+    @xp_wrap
+    def prob(self, val, *, xp=None):
+        return xp.exp(self.ln_prob(val, xp=xp))
+
+
 class ConditionalUpperBoundedLogUniform(ConditionalLogUniform):
     r"""
     Log-uniform prior whose upper bound is set by a previously sampled value.

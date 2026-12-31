@@ -1424,6 +1424,8 @@ def render_prior(
         maximum_frequency=template_settings["maximum_frequency"],
         epsilon_bounds=args.sg_bounds if getattr(args, "sg_integration", None) == "epsilon" else None,
         intrinsic_bounds=args.sg_bounds if getattr(args, "sg_integration", None) == "intrinsic" else None,
+        sg_prior=getattr(args, "sg_prior", None),
+        sg_sigma=getattr(args, "sg_sigma", None),
     )
     rendered = prior_template.replace(
         "__NU_PRIORS__",
@@ -1693,6 +1695,7 @@ def write_run_files(
         label += sg_integration_suffix(
             args.sg_integration, args.sg_order, args.sg_partition, args.sg_bounds,
             getattr(args, "sg_marginalize", None), getattr(args, "sg_points", None),
+            getattr(args, "sg_prior", None), getattr(args, "sg_sigma", None),
         )
     run_num_frequency_bands = (
         args.num_frequency_bands

@@ -50,6 +50,15 @@ def add_sine_gaussian_arguments(
             ),
         )
         parser.add_argument(
+            "--sg-prior", choices=("Uniform", "Quadratures", "LogUniform"),
+            help="Intrinsic coefficients only. Uniform (default) and LogUniform use --sg-bounds. "
+                 "Quadratures uses --sg-sigma.",
+        )
+        parser.add_argument(
+            "--sg-sigma", type=float,
+            help="Standard deviation of each independent Gaussian SG quadrature.",
+        )
+        parser.add_argument(
             "--sg-marginalize",
             choices=("explicit", "distance", "amplitude", "phase", "distance_amplitude",
                      "distance_phase", "amplitude_phase", "all"),
@@ -58,7 +67,7 @@ def add_sine_gaussian_arguments(
         )
         parser.add_argument(
             "--sg-points", type=positive_int,
-            help="Sobol points for multiple intrinsic amplitudes or phases (power of two, default 65536).",
+            help="Sobol points for numerical SG integration (power of two, default 65536).",
         )
         parser.add_argument(
             "--sg-order", type=positive_int, default=16,
@@ -70,8 +79,8 @@ def add_sine_gaussian_arguments(
         )
         parser.add_argument(
             "--sg-bounds", type=float, nargs=2, metavar=("LOW", "HIGH"),
-            help="Partition limits (use inf for no upper cut), or log-uniform bounds for "
-                 "epsilon or intrinsic coefficients (unit hrss 1e-23 at 1 Gpc).",
+            help="Partition limits (use inf for no upper cut), log-uniform norm ratio limits, "
+                 "or intrinsic coefficient limits (unit hrss 1e-23 at 1 Gpc).",
         )
 
     def option(name: str) -> str:
@@ -528,6 +537,8 @@ def build_sine_gaussian_prior_block(
     hrss_prior: str = "loguniform",
     epsilon_bounds=None,
     intrinsic_bounds=None,
+    sg_prior=None,
+    sg_sigma=None,
 ):
     return _build_sine_gaussian_prior_block(
         config,
@@ -536,6 +547,8 @@ def build_sine_gaussian_prior_block(
         hrss_prior=hrss_prior,
         epsilon_bounds=epsilon_bounds,
         intrinsic_bounds=intrinsic_bounds,
+        sg_prior=sg_prior,
+        sg_sigma=sg_sigma,
     )
 
 
@@ -543,12 +556,38 @@ def combine_prior_blocks(*blocks: str) -> str:
     return "\n\n".join(block for block in blocks if block)
 
 
+def _validate_intrinsic_prior(prior, bounds, sigma):
+    if prior == "Quadratures":
+        if sigma is None or not math.isfinite(sigma) or sigma <= 0:
+            raise ValueError("Quadratures requires a finite positive --sg-sigma")
+        if bounds is not None:
+            raise ValueError("Quadratures has unbounded support and takes no --sg-bounds")
+        return
+    if sigma is not None:
+        raise ValueError("--sg-sigma requires --sg-prior Quadratures")
+    if prior not in ("Uniform", "LogUniform") or not bounds:
+        raise ValueError("Specify --sg-bounds LOW HIGH for Uniform or LogUniform")
+    low, high = bounds
+    if not 0 <= low < high or not math.isfinite(high) or (prior == "LogUniform" and low == 0):
+        raise ValueError(f"Invalid {prior} intrinsic bounds")
+
+
 def resolve_sg_integration(args: argparse.Namespace) -> None:
+    if args.sg_integration == "intrinsic":
+        args.sg_prior = args.sg_prior or "Uniform"
+        _validate_intrinsic_prior(args.sg_prior, args.sg_bounds, args.sg_sigma)
+    elif args.sg_prior is not None:
+        raise ValueError("--sg-prior requires --sg-integration intrinsic")
+    elif args.sg_sigma is not None:
+        raise ValueError("--sg-sigma requires --sg-prior Quadratures")
     if args.sg_marginalize is not None and args.sg_integration != "intrinsic":
         raise ValueError("--sg-marginalize requires --sg-integration intrinsic")
     if args.sg_points is not None:
-        if args.num_sine_gaussians < 2 or args.sg_marginalize in (None, "explicit", "distance"):
-            raise ValueError("--sg-points requires marginalizing multiple SG amplitudes or phases")
+        uses_sobol = args.num_sine_gaussians > 1 and args.sg_marginalize not in (None, "explicit", "distance")
+        if args.sg_prior == "Quadratures" and args.sg_marginalize not in ("phase", "distance_phase"):
+            uses_sobol = args.sg_marginalize in ("amplitude", "distance_amplitude")
+        if not uses_sobol:
+            raise ValueError("--sg-points only applies to numerical Sobol integration")
         if args.sg_points < 2 or args.sg_points & (args.sg_points - 1):
             raise ValueError("--sg-points must be a power of two greater than one")
     if args.distance_marginalization and args.sg_integration not in (None, "distance"):
@@ -559,11 +598,12 @@ def resolve_sg_integration(args: argparse.Namespace) -> None:
     if args.sg_partition or direct:
         if getattr(args, "sine_gaussian_hrss_prior", "loguniform") != "loguniform":
             raise ValueError("Cannot combine this SG option with a uniform hrss prior")
-        if not args.sg_bounds:
-            raise ValueError("Specify --sg-bounds LOW HIGH")
-        low, high = args.sg_bounds
-        if not 0 <= low < high or (direct and (low == 0 or not math.isfinite(high))):
-            raise ValueError("Invalid SG bounds. Direct sampling needs finite positive limits")
+        if args.sg_integration != "intrinsic":
+            if not args.sg_bounds:
+                raise ValueError("Specify --sg-bounds LOW HIGH")
+            low, high = args.sg_bounds
+            if not 0 <= low < high or (direct and (low == 0 or not math.isfinite(high))):
+                raise ValueError("Invalid SG bounds. Direct sampling needs finite positive limits")
     elif args.sg_bounds:
         raise ValueError("--sg-bounds requires a partition, epsilon or intrinsic sampling")
     if args.sg_integration == "distance":
@@ -578,8 +618,12 @@ def resolve_sg_integration(args: argparse.Namespace) -> None:
             raise ValueError("--sg-order must be at least 2")
 
 
-def sg_integration_suffix(mode, order, partition, bounds, marginalize=None, points=None):
+def sg_integration_suffix(mode, order, partition, bounds, marginalize=None, points=None, sg_prior=None, sg_sigma=None):
     suffix = f"_{mode}_q{order}"
+    if mode == "intrinsic":
+        suffix += f"_{sg_prior or 'Uniform'}"
+        if sg_sigma is not None:
+            suffix += "_sigma" + str(sg_sigma).replace(".", "p")
     if marginalize:
         suffix += f"_{marginalize}"
     if points:
@@ -789,6 +833,8 @@ def _build_sine_gaussian_prior_block(
     hrss_prior: str,
     epsilon_bounds=None,
     intrinsic_bounds=None,
+    sg_prior=None,
+    sg_sigma=None,
 ) -> str:
     if not config.enabled:
         return ""
@@ -808,25 +854,35 @@ def _build_sine_gaussian_prior_block(
         config.mode != "coherent" or config.total_components != 1 or hrss_prior != "loguniform"
     ):
         raise ValueError("Epsilon requires one coherent SG and replaces the hrss prior")
-    if intrinsic_bounds is not None and (
+    intrinsic = intrinsic_bounds is not None or sg_prior is not None
+    if intrinsic and (
         config.mode != "coherent" or epsilon_bounds is not None or hrss_prior != "loguniform"
     ):
         raise ValueError("Intrinsic coefficients replace coherent SG hrss priors")
+    if intrinsic:
+        sg_prior = sg_prior or "Uniform"
+        _validate_intrinsic_prior(sg_prior, intrinsic_bounds, sg_sigma)
+        if sg_prior != "Quadratures":
+            hrss_prior = sg_prior.lower()
+    elif sg_sigma is not None:
+        raise ValueError("Quadratures requires intrinsic coefficients")
     lines = []
     if config.mode == "coherent":
-        amplitude = "intrinsic_epsilon" if intrinsic_bounds is not None else "hrss"
+        amplitude = "intrinsic_epsilon" if intrinsic else "hrss"
         for index in range(config.total_components):
             lines.extend(
                 _sine_gaussian_prior_lines(
                     prefix=f"sine_gaussian_{index}_",
                     upper_bound_name=(
-                        None if index == 0 else f"sine_gaussian_{index - 1}_{amplitude}"
+                        None if index == 0 or sg_prior in ("Uniform", "Quadratures")
+                        else f"sine_gaussian_{index - 1}_{amplitude}"
                     ),
                     frequency_minimum=frequency_minimum,
                     frequency_maximum=frequency_maximum,
                     hrss_prior=hrss_prior,
                     epsilon_bounds=epsilon_bounds,
                     amplitude=amplitude,
+                    sg_sigma=sg_sigma,
                     bounds=intrinsic_bounds or SINE_GAUSSIAN_HRSS_BOUNDS,
                 )
             )
@@ -887,10 +943,13 @@ def _sine_gaussian_prior_lines(
     hrss_prior: str,
     epsilon_bounds=None,
     amplitude="hrss",
+    sg_sigma=None,
     bounds=SINE_GAUSSIAN_HRSS_BOUNDS,
 ) -> list[str]:
     name = prefix + amplitude
-    if epsilon_bounds is not None:
+    if sg_sigma is not None:
+        amplitude_line = f"{name} = bilby.gw.prior.Quadratures(name='{name}', sigma={sg_sigma})"
+    elif epsilon_bounds is not None:
         lower, upper = epsilon_bounds
         amplitude_line = f"sg_epsilon = LogUniform(name='sg_epsilon', minimum={lower}, maximum={upper})"
     elif upper_bound_name is None:

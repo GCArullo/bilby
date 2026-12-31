@@ -38,6 +38,7 @@ from container_creation.submission_container_utils import (
     resolve_container_image,
 )
 from submission_sine_gaussian_utils import (
+    INTRINSIC_SG_MODES,
     JOINT_SG_MODES,
     SINE_GAUSSIAN_HRSS_BOUNDS,
     SINE_GAUSSIAN_Q_BOUNDS,
@@ -1423,7 +1424,8 @@ def render_prior(
         minimum_frequency=template_settings["minimum_frequency"],
         maximum_frequency=template_settings["maximum_frequency"],
         epsilon_bounds=args.sg_bounds if getattr(args, "sg_integration", None) == "epsilon" else None,
-        intrinsic_bounds=args.sg_bounds if getattr(args, "sg_integration", None) == "intrinsic" else None,
+        intrinsic_bounds=args.sg_bounds if getattr(args, "sg_integration", None) in INTRINSIC_SG_MODES else None,
+        mass_scaled=getattr(args, "sg_integration", None) == "intrinsic_mass_scaled",
         sg_prior=getattr(args, "sg_prior", None),
         sg_sigma=getattr(args, "sg_sigma", None),
     )

@@ -659,12 +659,13 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
     assert "_all_n131072_" in prior.stem
 
 
-def test_intrinsic_amplitude_priors(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode,field", [("intrinsic", "intrinsic_epsilon"), ("intrinsic_mass_scaled", "mass_scaled_epsilon")])
+def test_intrinsic_amplitude_priors(monkeypatch, tmp_path, mode, field):
     module = load_submit_runs_injection_module()
     stub_injection_staging(monkeypatch, module, tmp_path)
     common = [
         str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "2",
-        "--sg-integration", "intrinsic", "--sg-marginalize", "all",
+        "--sg-integration", mode, "--sg-marginalize", "all",
         "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
     ]
     for options in (["--sg-bounds", "0", "10"], ["--sg-prior", "Quadratures", "--sg-sigma", "2"]):
@@ -672,6 +673,6 @@ def test_intrinsic_amplitude_priors(monkeypatch, tmp_path):
         assert module.main() == 0
     uniform, = (tmp_path / "Priors").glob("*_Uniform_*.prior")
     quadratures, = (tmp_path / "Priors").glob("*_Quadratures_sigma2p0_*.prior")
-    assert uniform.read_text().count("_intrinsic_epsilon = Uniform(") == 2
-    assert quadratures.read_text().count("_intrinsic_epsilon = bilby.gw.prior.Quadratures(") == 2
+    assert uniform.read_text().count(f"_{field} = Uniform(") == 2
+    assert quadratures.read_text().count(f"_{field} = bilby.gw.prior.Quadratures(") == 2
     assert quadratures.read_text().count("sigma=2.0)") == 2

@@ -16,6 +16,7 @@ E = "sg_epsilon"
 D0 = 1000.0
 H0 = conv.intrinsic_sg_hrss(1., D0)
 REF = {D: D0, H: H0, P: 0.0}
+INTRINSIC_AMPLITUDES = {"intrinsic": "intrinsic_epsilon", "intrinsic_mass_scaled": "mass_scaled_epsilon"}
 INTRINSIC_INTEGRALS = (
     "explicit", "distance", "amplitude", "phase",
     "distance_amplitude", "distance_phase", "amplitude_phase", "all",
@@ -98,7 +99,10 @@ class JointCBCSGTransient(GravitationalWaveTransient):
     Only distance and SG phase are integrated. The physical hrss follows
     from the distance, waveform shapes and sampled amplitude ratio.
     In intrinsic mode each sine_gaussian_i_intrinsic_epsilon multiplies a
-    fixed SG template. All components scale as 1 / luminosity_distance.
+    fixed SG template. In intrinsic_mass_scaled mode each
+    sine_gaussian_i_mass_scaled_epsilon sets the zero-phase plus peak in
+    units of GM/(c^2 d_L) for detector-frame total mass M. In both modes
+    all components scale as 1 / luminosity_distance.
     By default integrate distance and the first SG phase. For intrinsic
     amplitudes only, sg_marginalize selects explicit, distance, amplitude,
     phase, distance_amplitude, distance_phase, amplitude_phase or all.
@@ -144,7 +148,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             or calibration_lookup_table is not None
         ):
             raise ValueError("Disable native marginalizations and lookup tables")
-        if (sg_mode not in ("joint", "sg_phase", "epsilon", "intrinsic")
+        self.intrinsic = sg_mode in INTRINSIC_AMPLITUDES
+        if (sg_mode not in ("joint", "sg_phase", "epsilon", *INTRINSIC_AMPLITUDES)
                 or int(sg_order) != sg_order or sg_order < 2):
             raise ValueError("Invalid mode or order")
         if waveform_generator.frequency_domain_source_model is not cbc_plus_sine_gaussians:
@@ -153,7 +158,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         self.sg_marginalize = sg_marginalize
         self.sg_points = None
         if sg_marginalize is not None and (
-            sg_mode != "intrinsic" or sg_marginalize not in INTRINSIC_INTEGRALS
+            not self.intrinsic or sg_marginalize not in INTRINSIC_INTEGRALS
         ):
             raise ValueError("Invalid sg_marginalize selection for intrinsic mode")
         self.sg_lower = float(sg_lower)
@@ -165,8 +170,9 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         elif self.sg_lower != 0 or sg_upper is not None:
             raise ValueError("Bounds require an SG partition")
         sg = {k for k in priors if "sine_gaussian" in k or k == E}
-        amplitude = "intrinsic_epsilon" if sg_mode == "intrinsic" else "hrss"
-        count = sum(k.endswith("_intrinsic_epsilon") for k in sg) if sg_mode == "intrinsic" else 1
+        amplitude = INTRINSIC_AMPLITUDES.get(sg_mode, "hrss")
+        self.amplitude_field = amplitude
+        count = sum(k.endswith("_" + amplitude) for k in sg) if self.intrinsic else 1
         self.sg_prefixes = tuple(f"sine_gaussian_{i}_" for i in range(count))
         expected = {
             prefix + k for prefix in self.sg_prefixes
@@ -179,7 +185,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             self.amplitude_key = E
         if not count or sg != expected:
             raise ValueError(f"Expected complete coherent SG priors indexed from zero for sg_mode={sg_mode}")
-        if sg_mode == "intrinsic" and any(priors[prefix + amplitude].minimum < 0 for prefix in self.sg_prefixes):
+        if self.intrinsic and any(priors[prefix + amplitude].minimum < 0 for prefix in self.sg_prefixes):
             raise ValueError("Intrinsic SG amplitudes must be non-negative")
         if any(
             k in priors
@@ -195,8 +201,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             raise ValueError("Need detector-frame masses and luminosity distance")
         dp, hp, ph = (priors[k] for k in (D, self.amplitude_key, P))
         self.analytic_quadratures = False
-        quadratures = sg_mode == "intrinsic" and type(hp) is Quadratures
-        if sg_mode == "intrinsic":
+        quadratures = self.intrinsic and type(hp) is Quadratures
+        if self.intrinsic:
             for prefix in self.sg_prefixes:
                 if (type(priors[prefix + amplitude]) is Quadratures) != quadratures:
                     raise ValueError("Use Quadratures for every SG or none")
@@ -243,20 +249,20 @@ class JointCBCSGTransient(GravitationalWaveTransient):
                 raise ValueError("Epsilon requires a common detector band")
         if sg_marginalize is None:
             keys = (P,) if sg_mode == "sg_phase" else (D, H, P)
-        if sg_mode == "intrinsic":
+        if self.intrinsic:
             # Bilby also collects derived physical amplitudes from each draw.
             keys += tuple(prefix + "hrss" for prefix in self.sg_prefixes if prefix + "hrss" not in keys)
         self._marginalized_parameters.extend(keys)
         for k in keys:
             if k in priors:
-                peak = self.priors[k].minimum if k.endswith("_intrinsic_epsilon") else REF.get(k, 0.)
+                peak = self.priors[k].minimum if self.intrinsic and k.endswith(amplitude) else REF.get(k, 0.)
                 priors[k] = DeltaFunction(peak=peak, name=k)
         if self.sg_points is not None:
             self._sg_nodes = self._sobol_nodes(seed=0)
         elif D in keys:
             d, self.ld = rule(dp, self.sg_order)
             self.u = D0 / d
-        if sg_mode == "intrinsic" and self.amplitude_key in keys and not quadratures and self.sg_points is None:
+        if self.intrinsic and self.amplitude_key in keys and not quadratures and self.sg_points is None:
             self.epsilon, self.le = _panel_rule(hp, self.sg_order, _coefficient_edges(hp, 24))
         if sg_partition:
             unit = Uniform(0, 1)
@@ -276,7 +282,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             sg_points=self.sg_points,
             sg_order=self.sg_order,
             sg_panels=24,
-            sg_reference=REF.copy(),
+            sg_reference={D: D0, self.amplitude_key: 1., P: 0.} if self.sg_mode == "intrinsic_mass_scaled" else REF.copy(),
             sg_integrated=[k for k in self.marginalized_parameters if k in self.priors],
             sg_partition=self.sg_partition,
             sg_lower=self.sg_lower,
@@ -291,7 +297,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             keys.append(D)
         previous = None
         for prefix in self.sg_prefixes:
-            key = prefix + "intrinsic_epsilon"
+            key = prefix + self.amplitude_field
             if "amplitude" in groups:
                 prior = priors[key]
                 if type(prior) is ConditionalUpperBoundedLogUniform:
@@ -347,6 +353,14 @@ class JointCBCSGTransient(GravitationalWaveTransient):
     def _network_prefixes(self):
         return self.sg_prefixes[1:] + self.sg_prefixes[:1]
 
+    def _intrinsic_hrss(self, parameters, prefix, epsilon, distance):
+        if self.sg_mode == "intrinsic_mass_scaled":
+            return conv.mass_scaled_sg_hrss(
+                epsilon, distance, conv._sg_detector_mass(parameters),
+                parameters[prefix + "Q"], parameters[prefix + "frequency"]
+            )
+        return conv.intrinsic_sg_hrss(epsilon, distance)
+
     def _network_products(self, parameters):
         """Complex data vector and Hermitian Gram matrix in order CBC, SG 1..N-1, SG 0."""
         p = {k: v for k, v in parameters.items() if "sine_gaussian" not in k}
@@ -358,7 +372,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         waves = [cbc]
         for prefix in self._network_prefixes:
             shape = {k: parameters[prefix + k] for k in ("Q", "frequency", "time_offset")}
-            waves.append(sinegaussian(self.waveform_generator.frequency_array, hrss=H0, **shape))
+            hrss = self._intrinsic_hrss(parameters, prefix, 1., D0)
+            waves.append(sinegaussian(self.waveform_generator.frequency_array, hrss=hrss, **shape))
         z = np.zeros(len(waves), complex)
         gram = np.zeros((len(waves), len(waves)), complex)
         for ifo in self.interferometers:
@@ -403,7 +418,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         modes = mean + (x + 1j * y) / np.sqrt(precision)
         amplitudes = np.einsum("ij,j->i", transform, modes)
         for prefix, a in zip(self._network_prefixes, amplitudes):
-            p[prefix + "intrinsic_epsilon"] = abs(a)
+            p[prefix + self.amplitude_field] = abs(a)
             p[prefix + "phase_offset"] = np.angle(a)
 
     def _multi_integrand(self, products, parameters, grid):
@@ -416,7 +431,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         # Keeping w^H G w includes interference even for coincident bursts.
         w = np.ones((len(self.sg_prefixes), self.sg_points), complex)
         for i, prefix in enumerate(self.sg_prefixes[1:], 1):
-            w[i] = p[prefix + "intrinsic_epsilon"] * np.exp(1j * p[prefix + "phase_offset"])
+            w[i] = p[prefix + self.amplitude_field] * np.exp(1j * p[prefix + "phase_offset"])
         A = np.einsum("i,ik->k", z[:-1], w).real
         C2 = np.einsum("ik,ij,jk->k", w.conj(), gram[:-1, :-1], w).real
         b = np.einsum("i,ik->k", gram[:-1, -1], w.conj())
@@ -453,7 +468,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             p.pop(key, None)
         p.update(REF)
         p.update(self.get_sky_frame_parameters(p))
-        if self.sg_mode == "intrinsic":
+        if self.intrinsic:
             # C contains the CBC and all SGs with sampled phases. Isolate
             # SG 0 so <C,S> includes every overlap with its unknown phase.
             first = {
@@ -461,12 +476,13 @@ class JointCBCSGTransient(GravitationalWaveTransient):
                 for k in ("hrss", "phase_offset", "Q", "time_offset", "frequency")
             }
             p.pop(self.amplitude_key, None)
+            first["hrss"] = self._intrinsic_hrss(parameters, self.sg_prefixes[0], 1., D0)
             sg0 = sinegaussian(self.waveform_generator.frequency_array, **first)
         wave = self.waveform_generator.frequency_domain_strain(p)
         if wave is None:
             return None, None
-        cbc = wave if self.sg_mode == "intrinsic" else wave.component_polarizations["cbc"]
-        ratio = 1.0 if self.sg_mode == "intrinsic" else None
+        cbc = wave if self.intrinsic else wave.component_polarizations["cbc"]
+        ratio = 1.0 if self.intrinsic else None
         if self.sg_mode == "epsilon" or self.sg_partition == "epsilon":
             # Common frequency spacing and normalization cancel. These
             # norms precede antenna projection and detector calibration.
@@ -479,7 +495,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         z = b = 0j
         for ifo in self.interferometers:
             C = self._compute_full_waveform(cbc, ifo, p)
-            if self.sg_mode == "intrinsic":
+            if self.intrinsic:
                 S = self._compute_full_waveform(sg0, ifo, p)
             else:
                 S = self._compute_full_waveform(wave, ifo, p) - C
@@ -558,7 +574,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             else:
                 eps, le = parameters[self.amplitude_key], 0.
             return float(logsumexp(angles(t, u, u * eps, phase) + ld + le))
-        if self.sg_mode in ("epsilon", "intrinsic"):
+        if self.sg_mode == "epsilon" or self.intrinsic:
             v = parameters[self.amplitude_key] * ratio * self.u
             return float(logsumexp(angles(t, self.u, v) + self.ld))
         if self.sg_partition:
@@ -582,7 +598,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
 
     def generate_posterior_sample_from_marginalized_likelihood(self, parameters):
         p = dict(parameters)
-        if self.sg_marginalize is not None:
+        if self.intrinsic:
             keys = self.marginalized_parameters
             if self.analytic_quadratures:
                 self._draw_quadratures(p)
@@ -607,7 +623,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             if P in keys and not self.analytic_quadratures:
                 p[P] = random.rng.vonmises(-np.angle(r), p[self.amplitude_key] * D0 / p[D] * abs(r))
             for prefix in self.sg_prefixes:
-                p[prefix + "hrss"] = conv.intrinsic_sg_hrss(p[prefix + "intrinsic_epsilon"], p[D])
+                p[prefix + "hrss"] = self._intrinsic_hrss(p, prefix, p[prefix + self.amplitude_field], p[D])
             return p
         t, ratio = self._products(p)
         if t is None:
@@ -615,11 +631,9 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         if self.sg_mode == "joint":
             limits = self._limits(t, ratio) if self.sg_partition else None
             p[D], p[H] = draw_pair(t, self.priors[D], self.priors[H], random.rng, limits)
-        elif self.sg_mode in ("epsilon", "intrinsic"):
+        elif self.sg_mode == "epsilon":
             scale = p[self.amplitude_key] * ratio
             p[D], p[H] = draw_pair(t, self.priors[D], None, random.rng, scale=scale)
-            for prefix in self.sg_prefixes[1:]:
-                p[prefix + "hrss"] = conv.intrinsic_sg_hrss(p[prefix + "intrinsic_epsilon"], p[D])
         r = t[3] - (D0 / p[D]) * t[4]
         p[P] = random.rng.vonmises(-np.angle(r), (p[H] / H0) * abs(r))
         return p

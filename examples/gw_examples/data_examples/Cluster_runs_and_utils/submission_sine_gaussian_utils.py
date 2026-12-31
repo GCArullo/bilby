@@ -15,7 +15,8 @@ NLIVE_COHERENT_INDEPENDENT_UPLIFT = 500
 SINE_GAUSSIAN_HRSS_BOUNDS = (1e-24, 1e-20)
 SINE_GAUSSIAN_Q_BOUNDS = (0.1, 30.0)
 SINE_GAUSSIAN_TIME_OFFSET_BOUNDS = (-0.15, 0.15)
-JOINT_SG_MODES = ("sg_phase", "joint", "epsilon", "intrinsic")
+INTRINSIC_SG_MODES = ("intrinsic", "intrinsic_mass_scaled")
+JOINT_SG_MODES = ("sg_phase", "joint", "epsilon", *INTRINSIC_SG_MODES)
 
 
 def positive_int(value: str) -> int:
@@ -46,7 +47,8 @@ def add_sine_gaussian_arguments(
             help=(
                 "Recovery only. Joint integrates distance, hrss and SG phase. "
                 "Epsilon samples the SG/CBC norm ratio. Intrinsic uses one common-distance "
-                "coefficient per coherent SG. Both integrate distance and the first SG phase by default."
+                "coefficient per coherent SG. Intrinsic_mass_scaled uses peak coefficients in units "
+                "of GM/(c^2 d_L). These modes integrate distance and the first SG phase by default."
             ),
         )
         parser.add_argument(
@@ -80,7 +82,7 @@ def add_sine_gaussian_arguments(
         parser.add_argument(
             "--sg-bounds", type=float, nargs=2, metavar=("LOW", "HIGH"),
             help="Partition limits (use inf for no upper cut), log-uniform norm ratio limits, "
-                 "or intrinsic coefficient limits (unit hrss 1e-23 at 1 Gpc).",
+                 "or intrinsic coefficient limits in the chosen normalization.",
         )
 
     def option(name: str) -> str:
@@ -537,6 +539,7 @@ def build_sine_gaussian_prior_block(
     hrss_prior: str = "loguniform",
     epsilon_bounds=None,
     intrinsic_bounds=None,
+    mass_scaled=False,
     sg_prior=None,
     sg_sigma=None,
 ):
@@ -547,6 +550,7 @@ def build_sine_gaussian_prior_block(
         hrss_prior=hrss_prior,
         epsilon_bounds=epsilon_bounds,
         intrinsic_bounds=intrinsic_bounds,
+        mass_scaled=mass_scaled,
         sg_prior=sg_prior,
         sg_sigma=sg_sigma,
     )
@@ -573,15 +577,15 @@ def _validate_intrinsic_prior(prior, bounds, sigma):
 
 
 def resolve_sg_integration(args: argparse.Namespace) -> None:
-    if args.sg_integration == "intrinsic":
+    if args.sg_integration in INTRINSIC_SG_MODES:
         args.sg_prior = args.sg_prior or "Uniform"
         _validate_intrinsic_prior(args.sg_prior, args.sg_bounds, args.sg_sigma)
     elif args.sg_prior is not None:
-        raise ValueError("--sg-prior requires --sg-integration intrinsic")
+        raise ValueError("--sg-prior requires --sg-integration intrinsic or intrinsic_mass_scaled")
     elif args.sg_sigma is not None:
         raise ValueError("--sg-sigma requires --sg-prior Quadratures")
-    if args.sg_marginalize is not None and args.sg_integration != "intrinsic":
-        raise ValueError("--sg-marginalize requires --sg-integration intrinsic")
+    if args.sg_marginalize is not None and args.sg_integration not in INTRINSIC_SG_MODES:
+        raise ValueError("--sg-marginalize requires --sg-integration intrinsic or intrinsic_mass_scaled")
     if args.sg_points is not None:
         uses_sobol = args.num_sine_gaussians > 1 and args.sg_marginalize not in (None, "explicit", "distance")
         if args.sg_prior == "Quadratures" and args.sg_marginalize not in ("phase", "distance_phase"):
@@ -594,11 +598,11 @@ def resolve_sg_integration(args: argparse.Namespace) -> None:
         raise ValueError("--distance-marginalization conflicts with --sg-integration")
     if args.sg_partition and args.sg_integration != "joint":
         raise ValueError("--sg-partition requires --sg-integration joint")
-    direct = args.sg_integration in ("epsilon", "intrinsic")
+    direct = args.sg_integration == "epsilon" or args.sg_integration in INTRINSIC_SG_MODES
     if args.sg_partition or direct:
         if getattr(args, "sine_gaussian_hrss_prior", "loguniform") != "loguniform":
             raise ValueError("Cannot combine this SG option with a uniform hrss prior")
-        if args.sg_integration != "intrinsic":
+        if args.sg_integration not in INTRINSIC_SG_MODES:
             if not args.sg_bounds:
                 raise ValueError("Specify --sg-bounds LOW HIGH")
             low, high = args.sg_bounds
@@ -612,7 +616,7 @@ def resolve_sg_integration(args: argparse.Namespace) -> None:
         if (args.likelihood != "gaussian" or args.num_sine_gaussians < 1
                 or args.sine_gaussian_mode != "coherent" or getattr(args, "sg_only", False)):
             raise ValueError("SG marginalization requires Gaussian CBC + shared-sky SGs")
-        if args.sg_integration != "intrinsic" and args.num_sine_gaussians != 1:
+        if args.sg_integration not in INTRINSIC_SG_MODES and args.num_sine_gaussians != 1:
             raise ValueError("This SG integration mode requires one shared-sky SG")
         if args.sg_order < 2:
             raise ValueError("--sg-order must be at least 2")
@@ -620,7 +624,7 @@ def resolve_sg_integration(args: argparse.Namespace) -> None:
 
 def sg_integration_suffix(mode, order, partition, bounds, marginalize=None, points=None, sg_prior=None, sg_sigma=None):
     suffix = f"_{mode}_q{order}"
-    if mode == "intrinsic":
+    if mode in INTRINSIC_SG_MODES:
         suffix += f"_{sg_prior or 'Uniform'}"
         if sg_sigma is not None:
             suffix += "_sigma" + str(sg_sigma).replace(".", "p")
@@ -650,7 +654,7 @@ def apply_sine_gaussian_waveform_settings(
 ) -> str:
     if sg_integration in JOINT_SG_MODES:
         if (distance_marginalization or sg_order < 2 or not config.enabled
-                or (sg_integration != "intrinsic" and config.total_components != 1)
+                or (sg_integration not in INTRINSIC_SG_MODES and config.total_components != 1)
                 or config.mode != "coherent"
                 or (_ini_setting(ini_text, "likelihood-type") or "").split(".")[-1]
                 != "GravitationalWaveTransient"):
@@ -833,6 +837,7 @@ def _build_sine_gaussian_prior_block(
     hrss_prior: str,
     epsilon_bounds=None,
     intrinsic_bounds=None,
+    mass_scaled=False,
     sg_prior=None,
     sg_sigma=None,
 ) -> str:
@@ -854,7 +859,7 @@ def _build_sine_gaussian_prior_block(
         config.mode != "coherent" or config.total_components != 1 or hrss_prior != "loguniform"
     ):
         raise ValueError("Epsilon requires one coherent SG and replaces the hrss prior")
-    intrinsic = intrinsic_bounds is not None or sg_prior is not None
+    intrinsic = mass_scaled or intrinsic_bounds is not None or sg_prior is not None
     if intrinsic and (
         config.mode != "coherent" or epsilon_bounds is not None or hrss_prior != "loguniform"
     ):
@@ -869,6 +874,8 @@ def _build_sine_gaussian_prior_block(
     lines = []
     if config.mode == "coherent":
         amplitude = "intrinsic_epsilon" if intrinsic else "hrss"
+        if mass_scaled:
+            amplitude = "mass_scaled_epsilon"
         for index in range(config.total_components):
             lines.extend(
                 _sine_gaussian_prior_lines(

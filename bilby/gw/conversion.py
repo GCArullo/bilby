@@ -29,6 +29,7 @@ from .utils import (lalsim_SimNeutronStarEOS4ParamSDGammaCheck,
 from ..compat.utils import array_module
 from ..core.likelihood import MarginalizedLikelihoodReconstructionError
 from ..core.utils import logger, solar_mass, gravitational_constant, speed_of_light, command_line_args, safe_file_dump
+from ..core.utils.constants import parsec
 from ..core.utils.parallel import bilby_pool, sampling_convenience_dump
 from ..core.prior import DeltaFunction
 from .utils import lalsim_SimInspiralTransformPrecessingNewInitialConditions
@@ -289,6 +290,28 @@ def intrinsic_sg_hrss(epsilon, luminosity_distance):
     return 1.e-20 * epsilon / luminosity_distance
 
 
+def mass_scaled_sg_hrss(epsilon, luminosity_distance, total_mass, Q, frequency):
+    """Convert the zero-phase plus peak in units of GM/(c^2 d_L) to per-polarization hrss.
+
+    Use detector-frame total mass in solar masses, distance in Mpc and frequency
+    in Hz. The squared norm is the integral of the squared Gaussian-windowed
+    cosine used by sinegaussian, including its finite-Q correction.
+    """
+    peak = gravitational_constant * solar_mass * total_mass / (speed_of_light**2 * 1.e6 * parsec * luminosity_distance)
+    norm_squared = Q * (1 + np.exp(-Q**2)) / (4 * np.sqrt(np.pi) * frequency)
+    return epsilon * peak * np.sqrt(norm_squared)
+
+
+def _sg_detector_mass(parameters):
+    """Match the detector-frame component masses used to generate the CBC."""
+    if "mass_1" in parameters and "mass_2" in parameters:
+        return parameters["mass_1"] + parameters["mass_2"]
+    if "total_mass" in parameters:
+        return parameters["total_mass"]
+    masses = generate_component_masses(parameters, require_add=True)
+    return masses["mass_1"] + masses["mass_2"]
+
+
 def convert_to_cbc_plus_sine_gaussian_parameters(parameters):
     """Extend CBC parameters with sine-Gaussian burst specifications.
 
@@ -307,7 +330,9 @@ def convert_to_cbc_plus_sine_gaussian_parameters(parameters):
         or ``phase_offset``. For common-distance components replace ``hrss``
         by ``intrinsic_epsilon``. The dimensionless coefficient gives
         ``hrss = intrinsic_epsilon * 1e-20 / luminosity_distance`` with
-        distance in Mpc. Incoherent components use keys of the form
+        distance in Mpc. Alternatively use ``mass_scaled_epsilon`` to set the
+        zero-phase plus peak via :func:`mass_scaled_sg_hrss`.
+        Incoherent components use keys of the form
         ``sine_gaussian_<index>_<detector>_<field>`` where ``detector`` is the
         interferometer name and ``field`` matches the coherent set.
         Independently localized coherent components use
@@ -333,7 +358,7 @@ def convert_to_sine_gaussian_parameters(parameters):
     added_keys = []
 
     sine_gaussian_pattern = re.compile(
-        r"sine_gaussian_(\d+)_(hrss|intrinsic_epsilon|Q|frequency|time_offset|phase_offset)"
+        r"sine_gaussian_(\d+)_(hrss|intrinsic_epsilon|mass_scaled_epsilon|Q|frequency|time_offset|phase_offset)"
     )
     independent_pattern = re.compile(
         r"independent_sine_gaussian_(\d+)_(hrss|Q|frequency|time_offset|phase_offset)"
@@ -421,7 +446,14 @@ def convert_to_sine_gaussian_parameters(parameters):
 
         for index in sorted(grouped_parameters):
             parameter_set = grouped_parameters[index]
-            if "intrinsic_epsilon" in parameter_set:
+            if "mass_scaled_epsilon" in parameter_set:
+                if "intrinsic_epsilon" in parameter_set:
+                    raise ValueError("Choose only one intrinsic SG amplitude per component")
+                parameter_set["hrss"] = mass_scaled_sg_hrss(
+                    parameter_set.pop("mass_scaled_epsilon"), converted_parameters["luminosity_distance"],
+                    _sg_detector_mass(converted_parameters), parameter_set["Q"], parameter_set["frequency"]
+                )
+            elif "intrinsic_epsilon" in parameter_set:
                 # Recompute even if a reconstructed hrss accompanies the coefficient.
                 parameter_set["hrss"] = intrinsic_sg_hrss(
                     parameter_set.pop("intrinsic_epsilon"), converted_parameters["luminosity_distance"]

@@ -207,15 +207,6 @@ def build_argument_parser(script_dir: Path) -> argparse.ArgumentParser:
         help="Generate files but do not call bilby_pipe.",
     )
     parser.add_argument(
-        "--condor-job-priority",
-        type=int,
-        default=None,
-        help=(
-            "Value written into condor-job-priority. Larger values are matched "
-            "first among your own idle jobs. Defaults to the ini template value."
-        ),
-    )
-    parser.add_argument(
         "--require-epnfs",
         action="store_true",
         help=(

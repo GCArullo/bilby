@@ -70,10 +70,12 @@ and `nlive=3000` for two or more. A `coherent-independent` configuration adds
 a further 500 live points, giving `nlive=3000` for one recovered SG and
 `nlive=3500` for two or more.
 
-Pass `--condor-job-priority N` to set `condor-job-priority` in the generated
-configs. Larger values are matched first among your own idle jobs; it has no
-effect relative to other users. The key is appended when the ini template does
-not define it.
+Both launchers set `condor-job-priority=100` for `intrinsic` and
+`intrinsic_mass_scaled`. Other recoveries keep the template priority.
+Pass `--condor-job-priority N` to override either default. Check that the
+generated node submit files carry the chosen priority, including merges.
+For a staged intrinsic DAG, also pass `-priority 100` to `condor_submit_dag`.
+Higher values give preference among your own eligible jobs on CIT.
 
 Monitor all active Bilby run roots discovered in your Condor queue:
 

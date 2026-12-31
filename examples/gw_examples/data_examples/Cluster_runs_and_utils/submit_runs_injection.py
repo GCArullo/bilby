@@ -1559,6 +1559,10 @@ def render_ini(
     rendered = replace_or_append_line(rendered, "transfer-files", "True")
     rendered = replace_or_append_line(rendered, "osg", "True")
     rendered = replace_or_append_line(rendered, "desired-sites", "None")
+    if getattr(args, "condor_job_priority", None) is not None:
+        rendered = replace_or_append_line(
+            rendered, "condor-job-priority", str(args.condor_job_priority)
+        )
     if args.require_epnfs:
         rendered = replace_line(rendered, "queue", "EPNFS")
     rendered = replace_line(rendered, "create-summary", "True")

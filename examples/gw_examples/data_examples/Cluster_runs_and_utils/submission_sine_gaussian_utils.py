@@ -42,6 +42,11 @@ def add_sine_gaussian_arguments(
 
     if not prefix:
         parser.add_argument(
+            "--condor-job-priority", type=int,
+            help="Priority among your own idle jobs. Defaults to 100 for both intrinsic "
+                 "SG modes and to the ini template value otherwise.",
+        )
+        parser.add_argument(
             "--sg-integration",
             choices=("explicit", "distance", *JOINT_SG_MODES),
             help=(
@@ -578,6 +583,8 @@ def _validate_intrinsic_prior(prior, bounds, sigma):
 
 def resolve_sg_integration(args: argparse.Namespace) -> None:
     if args.sg_integration in INTRINSIC_SG_MODES:
+        if args.condor_job_priority is None:
+            args.condor_job_priority = 100
         args.sg_prior = args.sg_prior or "Uniform"
         _validate_intrinsic_prior(args.sg_prior, args.sg_bounds, args.sg_sigma)
     elif args.sg_prior is not None:

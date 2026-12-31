@@ -647,6 +647,7 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
         str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "3",
         "--sg-integration", "intrinsic", "--sg-prior", "LogUniform", "--sg-bounds", "0.1", "1000",
         "--sg-marginalize", "all", "--sg-points", "131072",
+        "--condor-job-priority", "0",
         "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
     ])
     assert module.main() == 0
@@ -657,6 +658,7 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
     assert "upper_bound_name='sine_gaussian_1_intrinsic_epsilon'" in text
     ini = (tmp_path / "ini_files" / (prior.stem + ".ini")).read_text()
     assert "'sg_mode': 'intrinsic'" in ini and "generate_joint_parameters" in ini
+    assert "condor-job-priority=0" in ini.splitlines()
     assert "'sg_marginalize': 'all'" in ini and "'sg_points': 131072" in ini
     assert "_all_n131072_" in prior.stem
 
@@ -675,6 +677,9 @@ def test_intrinsic_amplitude_priors(monkeypatch, tmp_path, mode, field):
         assert module.main() == 0
     uniform, = (tmp_path / "Priors").glob("*_Uniform_*.prior")
     quadratures, = (tmp_path / "Priors").glob("*_Quadratures_sigma2p0_*.prior")
+    for prior in (uniform, quadratures):
+        ini = (tmp_path / "ini_files" / (prior.stem + ".ini")).read_text()
+        assert "condor-job-priority=100" in ini.splitlines()
     assert uniform.read_text().count(f"_{field} = Uniform(") == 2
     assert quadratures.read_text().count(f"_{field} = bilby.gw.prior.Quadratures(") == 2
     assert quadratures.read_text().count("sigma=2.0)") == 2

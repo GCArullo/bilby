@@ -120,12 +120,15 @@ h = \frac{1}{D_L}\left[H_{\rm CBC} + \sum_i \epsilon_i H_{{\rm SG},i}\right],
 h_{{\rm rss},i} = \frac{10^{-20}\,\epsilon_i}{D_L/\mathrm{Mpc}}\,\mathrm{Hz}^{-1/2}.
 $$
 
-The templates inside the brackets are distance independent. The dimensionless
-`sine_gaussian_i_intrinsic_epsilon` gives per-polarization hrss of
-$10^{-23}\,\mathrm{Hz}^{-1/2}$ at 1 Gpc for a unit coefficient. Its value
-does not depend on the CBC norm. Bilby integrates over distance and the
-phase of SG 0. It samples the remaining phases so that all interference
-terms enter the likelihood. The posterior includes each physical hrss.
+The templates inside the brackets are distance independent. Each SG has
+one amplitude, the dimensionless `sine_gaussian_i_intrinsic_epsilon`.
+The fixed template normalization means that $\epsilon_i=1$ gives a
+per-polarization hrss of $10^{-23}\,\mathrm{Hz}^{-1/2}$ at 1 Gpc and
+half that value at 2 Gpc. Bilby derives hrss from the coefficient and
+distance. A second free amplitude multiplying the same template would
+be degenerate with $\epsilon_i$. By default Bilby integrates over distance
+and the phase of SG 0 and samples the remaining phases. The posterior
+includes each physical hrss.
 
 The example bounds reproduce the original hrss limits **at 1 Gpc only**.
 Choose finite positive bounds explicitly. The first coefficient is log-uniform
@@ -147,6 +150,52 @@ Disable native marginalizations. Replace each independent hrss prior with
 the corresponding indexed coefficient prior, starting at index 0. Leave
 the conversion and generation functions at their defaults or use the
 functions written by the runbook.
+
+#### Marginalization with a common distance
+
+Both launchers accept `--sg-marginalize` with `--sg-integration intrinsic`.
+The INI equivalent is `sg_marginalize` in `extra-likelihood-kwargs`.
+
+| Selection | Parameters integrated out |
+| --- | --- |
+| `explicit` | None |
+| `distance`, `amplitude`, `phase` | One group, respectively the common distance, every intrinsic coefficient, or every SG phase |
+| `distance_amplitude`, `distance_phase`, `amplitude_phase` | Both named groups |
+| `all` | Distance, all intrinsic coefficients and all SG phases ($1+2N$ parameters) |
+
+For example, to integrate all three parameters for one SG, add the following
+to either the real-data or the CBC-only injection recovery command.
+
+```bash
+--likelihood gaussian --sine-gaussian-mode coherent --num-sine-gaussians 1 \
+--sg-integration intrinsic --sg-bounds 0.1 1000 --sg-marginalize all --sg-order 24
+```
+
+To sample only the SG phases within this block, use
+`--sg-marginalize distance_amplitude`. The likelihood still averages over
+the coefficient and distance priors. The posterior reconstructs both
+quantities and the corresponding physical hrss. SG frequencies, quality factors
+and time offsets, CBC coalescence time and orbital phase remain sampled.
+The uniform phase of SG 0 can be integrated analytically at fixed values
+of all the other parameters. For one SG, Bilby integrates the selected
+scales by Gauss–Legendre quadrature (`--sg-order` per panel) and draws
+continuous posterior values by rejection sampling and a conditional von
+Mises draw for the phase.
+
+For multiple SGs, marginalizing amplitudes or phases uses a fixed scrambled
+Sobol sequence for the remaining integral, including distance if selected.
+The network inner products include every CBC–SG and SG–SG overlap. The
+coefficient transform uses the ordered conditional priors above. Posterior
+reconstruction resamples joint importance weights with a fresh scramble
+and draws the first phase conditionally when integrated.
+
+This multi-SG integral is approximate. Use `--sg-points` (`sg_points` in
+the INI, a power of two, default 65536) to control its resolution. Check
+`likelihood.sg_quadrature_diagnostics(parameters)` at representative
+points. It reports the change in log likelihood from half to all points
+and the effective number of weighted points. Compare with larger budgets
+before interpreting evidences. A small change alone cannot rule out a
+missed narrow mode. If convergence is poor, leave more parameters sampled.
 
 GW231123 NRsur + 2 SG (coherent):
 

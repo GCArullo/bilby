@@ -45,9 +45,20 @@ def add_sine_gaussian_arguments(
             choices=("explicit", "distance", *JOINT_SG_MODES),
             help=(
                 "Recovery only. Joint integrates distance, hrss and SG phase. "
-                "Epsilon samples the SG/CBC norm ratio. Intrinsic samples one common-distance "
-                "coefficient per coherent SG. Both integrate distance and the first SG phase."
+                "Epsilon samples the SG/CBC norm ratio. Intrinsic uses one common-distance "
+                "coefficient per coherent SG. Both integrate distance and the first SG phase by default."
             ),
+        )
+        parser.add_argument(
+            "--sg-marginalize",
+            choices=("explicit", "distance", "amplitude", "phase", "distance_amplitude",
+                     "distance_phase", "amplitude_phase", "all"),
+            help="Intrinsic recovery only. Amplitude and phase apply to every SG. "
+                 "All integrates distance and every SG coefficient and phase.",
+        )
+        parser.add_argument(
+            "--sg-points", type=positive_int,
+            help="Sobol points for multiple intrinsic amplitudes or phases (power of two, default 65536).",
         )
         parser.add_argument(
             "--sg-order", type=positive_int, default=16,
@@ -533,6 +544,13 @@ def combine_prior_blocks(*blocks: str) -> str:
 
 
 def resolve_sg_integration(args: argparse.Namespace) -> None:
+    if args.sg_marginalize is not None and args.sg_integration != "intrinsic":
+        raise ValueError("--sg-marginalize requires --sg-integration intrinsic")
+    if args.sg_points is not None:
+        if args.num_sine_gaussians < 2 or args.sg_marginalize in (None, "explicit", "distance"):
+            raise ValueError("--sg-points requires marginalizing multiple SG amplitudes or phases")
+        if args.sg_points < 2 or args.sg_points & (args.sg_points - 1):
+            raise ValueError("--sg-points must be a power of two greater than one")
     if args.distance_marginalization and args.sg_integration not in (None, "distance"):
         raise ValueError("--distance-marginalization conflicts with --sg-integration")
     if args.sg_partition and args.sg_integration != "joint":
@@ -560,8 +578,12 @@ def resolve_sg_integration(args: argparse.Namespace) -> None:
             raise ValueError("--sg-order must be at least 2")
 
 
-def sg_integration_suffix(mode, order, partition, bounds):
+def sg_integration_suffix(mode, order, partition, bounds, marginalize=None, points=None):
     suffix = f"_{mode}_q{order}"
+    if marginalize:
+        suffix += f"_{marginalize}"
+    if points:
+        suffix += f"_n{points}"
     if partition:
         suffix += f"_{partition}"
     if bounds:
@@ -577,6 +599,8 @@ def apply_sine_gaussian_waveform_settings(
     distance_marginalization: bool = False,
     sg_integration: str | None = None,
     sg_order: int = 16,
+    sg_marginalize=None,
+    sg_points=None,
     sg_partition=None,
     sg_bounds=None,
 ) -> str:
@@ -630,6 +654,10 @@ def apply_sine_gaussian_waveform_settings(
     )
     if sg_integration in JOINT_SG_MODES:
         kwargs = dict(sg_mode=sg_integration, sg_order=sg_order)
+        if sg_marginalize is not None:
+            kwargs["sg_marginalize"] = sg_marginalize
+        if sg_points is not None:
+            kwargs["sg_points"] = sg_points
         if sg_partition:
             low, high = sg_bounds
             kwargs.update(sg_partition=sg_partition, sg_lower=low)

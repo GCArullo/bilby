@@ -7,7 +7,7 @@ from bilby.core.prior import Uniform, LogUniform, DeltaFunction
 from bilby.core.utils import random
 from bilby.core.utils.parallel import sampling_convenience_dump as context
 from bilby.gw import conversion as conv
-from bilby.gw.prior import UniformSourceFrame
+from bilby.gw.prior import ConditionalUpperBoundedLogUniform, UniformSourceFrame
 from bilby.gw.source import cbc_plus_sine_gaussians, sinegaussian
 from .base import GravitationalWaveTransient
 
@@ -16,12 +16,18 @@ E = "sg_epsilon"
 D0 = 1000.0
 H0 = conv.intrinsic_sg_hrss(1., D0)
 REF = {D: D0, H: H0, P: 0.0}
+INTRINSIC_INTEGRALS = (
+    "explicit", "distance", "amplitude", "phase",
+    "distance_amplitude", "distance_phase", "amplitude_phase", "all",
+)
 
 
-def angles(t, u, v):
-    """Log likelihood ratio averaged over the SG phase, at fixed scale factors."""
+def angles(t, u, v, phase=None):
+    """Log likelihood ratio at fixed scales, averaging over phase if omitted."""
     A, C2, S2, z, b = t
     r = z - u * b
+    if phase is not None:
+        return u * A - (C2 * u * u + S2 * v * v) / 2 + v * (np.exp(1j * phase) * r).real
     x = v * abs(r)
     return u * A - (C2 * u * u + S2 * v * v) / 2 + x + np.log(i0e(x))
 
@@ -49,8 +55,10 @@ class JointCBCSGTransient(GravitationalWaveTransient):
     """Average over SG phase alone or jointly with distance and SG amplitude.
 
     Requires detector-frame parameters and independent priors on luminosity
-    distance, SG amplitudes and the first SG phase. Use generate_joint_parameters
-    for posterior conversion. Native CBC phase marginalization must be off.
+    distance and SG phases. Intrinsic amplitudes can also use conditional
+    log-uniform priors ordered by the preceding coefficient. Use
+    generate_joint_parameters for posterior conversion. Native CBC phase
+    marginalization must be off.
 
     In joint mode, sg_partition="epsilon" or "snr" restricts the integral
     to [sg_lower, sg_upper) without renormalizing the hrss prior. Epsilon
@@ -61,7 +69,12 @@ class JointCBCSGTransient(GravitationalWaveTransient):
     from the distance, waveform shapes and sampled amplitude ratio.
     In intrinsic mode each sine_gaussian_i_intrinsic_epsilon multiplies a
     fixed SG template. All components scale as 1 / luminosity_distance.
-    Integrate distance and the first SG phase, and sample the other phases.
+    By default integrate distance and the first SG phase. For intrinsic
+    amplitudes only, sg_marginalize selects explicit, distance, amplitude,
+    phase, distance_amplitude, distance_phase, amplitude_phase or all.
+    Amplitude and phase apply to every SG. For multiple SGs these two
+    groups use sg_points fixed Sobol points (default 65536) and an
+    analytic integral over the first phase when phase is selected.
     sg_order is the Gauss-Legendre order on each of 24 panels per axis.
     """
 
@@ -83,6 +96,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         sg_partition=None,
         sg_lower=0.0,
         sg_upper=None,
+        sg_marginalize=None,
+        sg_points=None,
     ):
         if (
             any(
@@ -103,6 +118,12 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         if waveform_generator.frequency_domain_source_model is not cbc_plus_sine_gaussians:
             raise ValueError("Expected cbc_plus_sine_gaussians")
         self.sg_partition = sg_partition
+        self.sg_marginalize = sg_marginalize
+        self.sg_points = None
+        if sg_marginalize is not None and (
+            sg_mode != "intrinsic" or sg_marginalize not in INTRINSIC_INTEGRALS
+        ):
+            raise ValueError("Invalid sg_marginalize selection for intrinsic mode")
         self.sg_lower = float(sg_lower)
         self.sg_upper = np.inf if sg_upper is None else float(sg_upper)
         if sg_partition is not None:
@@ -143,7 +164,15 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         dp, hp, ph = (priors[k] for k in (D, self.amplitude_key, P))
         if (sg_mode == "epsilon" or sg_partition) and type(hp) is not LogUniform:
             raise ValueError("Require a log-uniform amplitude prior")
-        if (
+        if sg_marginalize is not None:
+            groups = ("distance", "amplitude", "phase") if sg_marginalize == "all" else sg_marginalize.split("_")
+            keys = self._intrinsic_keys(priors, groups)
+            if count > 1 and ("amplitude" in groups or "phase" in groups):
+                points = 65536 if sg_points is None else sg_points
+                if int(points) != points or points < 2 or int(points) & (int(points) - 1):
+                    raise ValueError("sg_points must be a power of two greater than one")
+                self.sg_points = int(points)
+        elif (
             type(dp) not in (Uniform, UniformSourceFrame)
             or dp.minimum <= 0
             or type(hp) not in (Uniform, LogUniform)
@@ -153,6 +182,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             or not np.allclose([ph.minimum, ph.maximum], [-np.pi, np.pi], rtol=0, atol=1.0e-12)
         ):
             raise ValueError("Unsupported physical prior")
+        if sg_points is not None and self.sg_points is None:
+            raise ValueError("sg_points requires marginalizing multiple SG amplitudes or phases")
         super().__init__(
             interferometers=interferometers,
             waveform_generator=waveform_generator,
@@ -166,17 +197,23 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             self.band = self.interferometers[0].frequency_mask
             if not all(np.array_equal(i.frequency_mask, self.band) for i in self.interferometers):
                 raise ValueError("Epsilon requires a common detector band")
-        keys = (P,) if sg_mode == "sg_phase" else (D, H, P)
-        # Bilby also collects derived physical amplitudes from each draw.
+        if sg_marginalize is None:
+            keys = (P,) if sg_mode == "sg_phase" else (D, H, P)
         if sg_mode == "intrinsic":
-            keys += tuple(prefix + "hrss" for prefix in self.sg_prefixes[1:])
+            # Bilby also collects derived physical amplitudes from each draw.
+            keys += tuple(prefix + "hrss" for prefix in self.sg_prefixes if prefix + "hrss" not in keys)
         self._marginalized_parameters.extend(keys)
         for k in keys:
             if k in priors:
-                priors[k] = DeltaFunction(peak=REF[k], name=k)
-        if sg_mode != "sg_phase":
+                peak = self.priors[k].minimum if k.endswith("_intrinsic_epsilon") else REF.get(k, 0.)
+                priors[k] = DeltaFunction(peak=peak, name=k)
+        if self.sg_points is not None:
+            self._sg_nodes = self._sobol_nodes(seed=0)
+        elif D in keys:
             d, self.ld = rule(dp, self.sg_order)
             self.u = D0 / d
+        if sg_mode == "intrinsic" and self.amplitude_key in keys and self.sg_points is None:
+            self.epsilon, self.le = rule(hp, self.sg_order, linear=type(hp) is Uniform)
         if sg_partition:
             unit = Uniform(0, 1)
             self.frac, self.lw = rule(unit, self.sg_order, linear=True)
@@ -189,6 +226,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         return dict(
             super().meta_data,
             sg_mode=self.sg_mode,
+            sg_marginalize=self.sg_marginalize,
+            sg_points=self.sg_points,
             sg_order=self.sg_order,
             sg_panels=24,
             sg_reference=REF.copy(),
@@ -197,6 +236,121 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             sg_lower=self.sg_lower,
             sg_upper=self.sg_upper if np.isfinite(self.sg_upper) else None,
         )
+
+    def _intrinsic_keys(self, priors, groups):
+        keys = []
+        if "distance" in groups:
+            if type(priors[D]) not in (Uniform, UniformSourceFrame) or priors[D].minimum <= 0:
+                raise ValueError("Unsupported distance prior")
+            keys.append(D)
+        previous = None
+        for prefix in self.sg_prefixes:
+            key = prefix + "intrinsic_epsilon"
+            if "amplitude" in groups:
+                prior = priors[key]
+                if type(prior) is ConditionalUpperBoundedLogUniform:
+                    if (previous is None or prior.upper_bound_name != previous
+                            or prior.minimum > priors[previous].minimum):
+                        raise ValueError("Expected a log-uniform bound from the preceding SG")
+                    maximum = prior.reference_params["maximum"]
+                elif type(prior) in (LogUniform, Uniform):
+                    maximum = prior.maximum
+                else:
+                    raise ValueError("Unsupported intrinsic amplitude prior")
+                if not np.isfinite(maximum) or (type(prior) is not Uniform and prior.minimum <= 0):
+                    raise ValueError("Invalid intrinsic amplitude bounds")
+                keys.append(key)
+                previous = key
+            if "phase" in groups:
+                key = prefix + "phase_offset"
+                ph = priors[key]
+                if type(ph) is not Uniform or not np.allclose(
+                    [ph.minimum, ph.maximum], [-np.pi, np.pi], rtol=0, atol=1.e-12
+                ):
+                    raise ValueError("Integrated SG phases require Uniform(-pi, pi)")
+                keys.append(key)
+        for key, prior in priors.items():
+            if key not in keys and set(getattr(prior, "required_variables", ())).intersection(keys):
+                raise ValueError(f"{key} depends on a marginalized parameter")
+        return tuple(keys)
+
+    def _sobol_nodes(self, seed):
+        """Integrate in prior quantiles, except for log distance with its Jacobian."""
+        from scipy.stats.qmc import Sobol
+
+        keys = [k for k in self.marginalized_parameters if k != P and k in self.priors]
+        cube = Sobol(len(keys), scramble=True, seed=seed).random_base2(self.sg_points.bit_length() - 1)
+        nodes = {}
+        log_weight = -np.log(self.sg_points)
+        for key, x in zip(keys, cube.T):
+            prior = self.priors[key]
+            if key == D:
+                width = np.log(prior.maximum / prior.minimum)
+                d = prior.minimum * np.exp(width * x)
+                nodes[key] = d
+                log_weight = log_weight + np.log(d * width * prior.prob(d))
+            elif type(prior) is ConditionalUpperBoundedLogUniform:
+                # The preceding coefficient sets the conditional normalization
+                # as well as the upper limit. Do not sort independent draws.
+                hi = np.minimum(nodes[prior.upper_bound_name], prior.reference_params["maximum"])
+                nodes[key] = prior.minimum * np.exp(x * np.log(hi / prior.minimum))
+            else:
+                nodes[key] = prior.rescale(x)
+        return nodes, log_weight
+
+    def _network_products(self, parameters):
+        """Complex data vector and Hermitian Gram matrix in order CBC, SG 1..N-1, SG 0."""
+        p = {k: v for k, v in parameters.items() if "sine_gaussian" not in k}
+        p[D] = D0
+        p.update(self.get_sky_frame_parameters(p))
+        cbc = self.waveform_generator.frequency_domain_strain(p)
+        if cbc is None:
+            return None
+        waves = [cbc]
+        for prefix in self.sg_prefixes[1:] + self.sg_prefixes[:1]:
+            shape = {k: parameters[prefix + k] for k in ("Q", "frequency", "time_offset")}
+            waves.append(sinegaussian(self.waveform_generator.frequency_array, hrss=H0, **shape))
+        z = np.zeros(len(waves), complex)
+        gram = np.zeros((len(waves), len(waves)), complex)
+        for ifo in self.interferometers:
+            h = [self._compute_full_waveform(wave, ifo, p) for wave in waves]
+            for i, a in enumerate(h):
+                z[i] += np.conj(ifo.inner_product(a))
+                gram[i, i] += ifo.optimal_snr_squared(a).real
+                for j in range(i):
+                    gram[j, i] += ifo.template_template_inner_product(h[j], a)
+                    gram[i, j] = gram[j, i].conjugate()
+        if not (np.isfinite(gram).all() and np.isfinite(z).all()):
+            raise FloatingPointError("Nonfinite products")
+        return z, gram
+
+    def _multi_integrand(self, products, parameters, grid):
+        z, gram = products
+        nodes, weight = grid
+        p = {**parameters, **nodes}
+        u = D0 / p[D]
+        v = u * p[self.amplitude_key]
+        # Combine the CBC and all SGs except SG 0 before its phase integral.
+        # Keeping w^H G w includes interference even for coincident bursts.
+        w = np.ones((len(self.sg_prefixes), self.sg_points), complex)
+        for i, prefix in enumerate(self.sg_prefixes[1:], 1):
+            w[i] = p[prefix + "intrinsic_epsilon"] * np.exp(1j * p[prefix + "phase_offset"])
+        A = np.einsum("i,ik->k", z[:-1], w).real
+        C2 = np.einsum("ik,ij,jk->k", w.conj(), gram[:-1, :-1], w).real
+        b = np.einsum("i,ik->k", gram[:-1, -1], w.conj())
+        t = A, C2, gram[-1, -1].real, z[-1], b
+        phase = None if P in self.marginalized_parameters else p[P]
+        return angles(t, u, v, phase) + weight, z[-1] - u * b
+
+    def sg_quadrature_diagnostics(self, parameters):
+        """Compare nested half/full Sobol rules and report effective node count."""
+        if self.sg_points is None:
+            raise ValueError("Diagnostics require multi-SG Sobol integration")
+        logw, _ = self._multi_integrand(self._network_products(parameters), parameters, self._sg_nodes)
+        full = logsumexp(logw)
+        half = logsumexp(logw[:self.sg_points // 2]) + np.log(2)
+        return dict(log_likelihood_ratio=full, change=full - half,
+                    effective_points=1 / np.sum(np.exp(2 * (logw - full))))
 
     def stats(self, parameters):
         """Return network products (d|C), (C|C), (S|S), <d,S>, <C,S> at REF."""
@@ -224,7 +378,7 @@ class JointCBCSGTransient(GravitationalWaveTransient):
                 k: p.pop("sine_gaussian_0_" + k)
                 for k in ("hrss", "phase_offset", "Q", "time_offset", "frequency")
             }
-            p.pop(self.amplitude_key)
+            p.pop(self.amplitude_key, None)
             sg0 = sinegaussian(self.waveform_generator.frequency_array, **first)
         wave = self.waveform_generator.frequency_domain_strain(p)
         if wave is None:
@@ -291,11 +445,32 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         return self._integrate(t, u, ld, v, lh)
 
     def log_likelihood_ratio(self, parameters):
+        if self.sg_points is not None:
+            products = self._network_products(parameters)
+            if products is None:
+                return np.nan_to_num(-np.inf)
+            logw, _ = self._multi_integrand(products, parameters, self._sg_nodes)
+            return float(logsumexp(logw))
         t, ratio = self._products(parameters)
         if t is None:
             return np.nan_to_num(-np.inf)
         if self.sg_mode == "sg_phase":
             return float(angles(t, D0 / parameters[D], parameters[H] / H0))
+        if self.sg_marginalize == "all":
+            # One SG. Its physical scale v = u * epsilon varies across distance rows.
+            return self._integrate(t, self.u, self.ld, self.u[:, None] * self.epsilon, self.le)
+        if self.sg_marginalize is not None:
+            keys = self.marginalized_parameters
+            phase = None if P in keys else parameters[P]
+            if D in keys:
+                u, ld = self.u[:, None], self.ld[:, None]
+            else:
+                u, ld = D0 / parameters[D], 0.
+            if self.amplitude_key in keys:
+                eps, le = self.epsilon, self.le
+            else:
+                eps, le = parameters[self.amplitude_key], 0.
+            return float(logsumexp(angles(t, u, u * eps, phase) + ld + le))
         if self.sg_mode in ("epsilon", "intrinsic"):
             v = parameters[self.amplitude_key] * ratio * self.u
             return float(logsumexp(angles(t, self.u, v) + self.ld))
@@ -320,6 +495,31 @@ class JointCBCSGTransient(GravitationalWaveTransient):
 
     def generate_posterior_sample_from_marginalized_likelihood(self, parameters):
         p = dict(parameters)
+        if self.sg_marginalize is not None:
+            keys = self.marginalized_parameters
+            if self.sg_points is not None:
+                products = self._network_products(p)
+                if products is None:
+                    raise ValueError("Invalid posterior waveform")
+                # A fresh scramble gives continuous, joint importance draws.
+                # The likelihood itself always uses the same fixed nodes.
+                grid = self._sobol_nodes(seed=int(random.rng.integers(2**32)))
+                logw, residual = self._multi_integrand(products, p, grid)
+                i = random.rng.choice(self.sg_points, p=np.exp(logw - logsumexp(logw)))
+                p.update({k: x[i] for k, x in grid[0].items()})
+                r = residual[i]
+            else:
+                t, _ = self._products(p)
+                if t is None:
+                    raise ValueError("Invalid posterior waveform")
+                if D in keys or self.amplitude_key in keys:
+                    p[D], p[self.amplitude_key] = self._draw_intrinsic(t, p)
+                r = t[3] - (D0 / p[D]) * t[4]
+            if P in keys:
+                p[P] = random.rng.vonmises(-np.angle(r), p[self.amplitude_key] * D0 / p[D] * abs(r))
+            for prefix in self.sg_prefixes:
+                p[prefix + "hrss"] = conv.intrinsic_sg_hrss(p[prefix + "intrinsic_epsilon"], p[D])
+            return p
         t, ratio = self._products(p)
         if t is None:
             raise ValueError("Invalid posterior waveform")
@@ -334,6 +534,59 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         r = t[3] - (D0 / p[D]) * t[4]
         p[P] = random.rng.vonmises(-np.angle(r), (p[H] / H0) * abs(r))
         return p
+
+    def _draw_intrinsic(self, t, p):
+        """Continuous rejection draw, holding any sampled scales and phase fixed."""
+        dp = self.priors[D] if D in self.marginalized_parameters else None
+        ep = self.priors[self.amplitude_key] if self.amplitude_key in self.marginalized_parameters else None
+        phase = None if P in self.marginalized_parameters else p[P]
+        d = edges(dp, 160) if dp is not None else np.repeat(p[D], 2)
+        e = edges(ep, 160) if ep is not None else np.repeat(p[self.amplitude_key], 2)
+        u = D0 / d[:, None]
+        # Bound interpolation error first in u, then in epsilon. At fixed
+        # epsilon the curvature is bounded below by -||C + epsilon S||^2.
+        f = angles(t, u, u * e, phase)
+        norm = t[1] + t[2] * e**2 + 2 * abs(t[4]) * e
+        top = np.maximum(f[:-1], f[1:]) + norm * np.diff(u, axis=0)**2 / 8
+        top = np.maximum(top[:, :-1], top[:, 1:]) + t[2] * (u[:-1] * np.diff(e))**2 / 8
+        cap = top + 1.e-9
+        if dp is not None:
+            cap += np.log(_distance_cap(dp, d))[:, None]
+        if ep is not None:
+            cap += np.log(ep.prob(e[:-1]))
+        mass = np.exp(cap - cap.max())
+        if dp is not None:
+            mass *= np.diff(d)[:, None]
+        if ep is not None:
+            mass *= np.diff(e)
+        cdf = np.cumsum(mass.ravel())
+        cdf /= cdf[-1]
+        rng = random.rng
+        for _ in range(1024):
+            i, j = np.unravel_index(np.searchsorted(cdf, rng.random(64), side="right"), cap.shape)
+            a = rng.uniform(d[i], d[i + 1])
+            q = rng.uniform(e[j], e[j + 1])
+            loga = angles(t, D0 / a, q * D0 / a, phase) - cap[i, j]
+            if dp is not None:
+                loga += np.log(dp.prob(a))
+            if ep is not None:
+                loga += np.log(ep.prob(q))
+            if np.any(loga > 0) or not np.isfinite(loga).all():
+                raise ArithmeticError("Invalid rejection bound or density")
+            ok = np.flatnonzero(np.log(rng.random(len(i))) < loga)
+            if len(ok):
+                return a[ok[0]], q[ok[0]]
+        raise RuntimeError("Refine reconstruction grid and retry conversion")
+
+
+def _distance_cap(dp, d):
+    # Uniform or piecewise-linear distance density. Include interior knots.
+    m = dp.prob(d)
+    m = np.maximum(m[:-1], m[1:])
+    if type(dp) is UniformSourceFrame:
+        idx = np.clip(np.searchsorted(d, dp.xx) - 1, 0, len(m) - 1)
+        np.maximum.at(m, idx, dp.prob(dp.xx))
+    return m
 
 
 def draw_pair(t, dp, hp, rng, limits=None, scale=None):
@@ -370,12 +623,7 @@ def draw_pair(t, dp, hp, rng, limits=None, scale=None):
         f = angles(t, u[:, None], v[None, :])
         top = np.maximum.reduce([f[:-1, :-1], f[:-1, 1:], f[1:, :-1], f[1:, 1:]])
         top += (t[1] * np.diff(u)[:, None] ** 2 + t[2] * np.diff(v)[None, :] ** 2) / 8
-    # Uniform or piecewise-linear distance density. Include interior knots.
-    m = dp.prob(d)
-    m = np.maximum(m[:-1], m[1:])
-    if type(dp) is UniformSourceFrame:
-        idx = np.clip(np.searchsorted(d, dp.xx) - 1, 0, len(m) - 1)
-        np.maximum.at(m, idx, dp.prob(dp.xx))
+    m = _distance_cap(dp, d)
     # Uniform or decreasing log-uniform amplitude density.
     if scale is not None:
         cap = top + np.log(m) + 1.0e-9

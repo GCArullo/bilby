@@ -668,6 +668,8 @@ def render_ini(
     distance_marginalization: bool = False,
     sg_integration: str | None = None,
     sg_order: int = 16,
+    sg_marginalize=None,
+    sg_points=None,
     sg_partition=None,
     sg_bounds=None,
 ) -> str:
@@ -820,6 +822,8 @@ def render_ini(
         distance_marginalization=distance_marginalization,
         sg_integration=sg_integration,
         sg_order=sg_order,
+        sg_marginalize=sg_marginalize,
+        sg_points=sg_points,
         sg_partition=sg_partition,
         sg_bounds=sg_bounds,
     )
@@ -898,6 +902,8 @@ def prepare_run(
     distance_marginalization: bool = False,
     sg_integration: str | None = None,
     sg_order: int = 16,
+    sg_marginalize=None,
+    sg_points=None,
     sg_partition=None,
     sg_bounds=None,
 ) -> Path:
@@ -911,7 +917,9 @@ def prepare_run(
     if distance_marginalization:
         waveform_suffix += "_distmarg"
     elif sg_integration in JOINT_SG_MODES:
-        waveform_suffix += sg_integration_suffix(sg_integration, sg_order, sg_partition, sg_bounds)
+        waveform_suffix += sg_integration_suffix(
+            sg_integration, sg_order, sg_partition, sg_bounds, sg_marginalize, sg_points
+        )
     if hypothesis == "student":
         run_band_count = band_count
         mode_suffix = "_detector_dependent_nu" if detector_dependent_nu else ""
@@ -990,6 +998,8 @@ def prepare_run(
             distance_marginalization=distance_marginalization,
             sg_integration=sg_integration,
             sg_order=sg_order,
+            sg_marginalize=sg_marginalize,
+            sg_points=sg_points,
             sg_partition=sg_partition,
             sg_bounds=sg_bounds,
         ),
@@ -1172,6 +1182,8 @@ def main() -> int:
                 distance_marginalization=args.distance_marginalization,
                 sg_integration=args.sg_integration,
                 sg_order=args.sg_order,
+                sg_marginalize=args.sg_marginalize,
+                sg_points=args.sg_points,
                 sg_partition=args.sg_partition,
                 sg_bounds=args.sg_bounds,
             )

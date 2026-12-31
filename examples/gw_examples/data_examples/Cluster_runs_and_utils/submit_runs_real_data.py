@@ -22,6 +22,7 @@ from container_creation.submission_container_utils import (
     resolve_container_image,
 )
 from submission_sine_gaussian_utils import (
+    JOINT_SG_MODES,
     add_sine_gaussian_arguments,
     apply_sine_gaussian_waveform_settings,
     build_sine_gaussian_prior_block,
@@ -32,6 +33,7 @@ from submission_sine_gaussian_utils import (
     require_supported_sine_gaussian_source_model,
     resolve_sg_integration,
     resolve_sine_gaussian_configurations,
+    sg_integration_suffix,
     validate_submission_local_paths,
 )
 
@@ -484,6 +486,8 @@ def render_prior(
     sine_gaussian_config,
     sg_only: bool = False,
     sine_gaussian_hrss_prior: str = "loguniform",
+    epsilon_bounds=None,
+    intrinsic_bounds=None,
 ) -> str:
     nu_prior_block = ""
     if include_nu_priors:
@@ -497,6 +501,8 @@ def render_prior(
         minimum_frequency=template_settings["minimum_frequency"],
         maximum_frequency=template_settings["maximum_frequency"],
         hrss_prior=sine_gaussian_hrss_prior,
+        epsilon_bounds=epsilon_bounds,
+        intrinsic_bounds=intrinsic_bounds,
     )
     if sg_only:
         # Keep the reference epoch and sky priors: fixing these would change
@@ -662,8 +668,10 @@ def render_ini(
     distance_marginalization: bool = False,
     sg_integration: str | None = None,
     sg_order: int = 16,
+    sg_partition=None,
+    sg_bounds=None,
 ) -> str:
-    if sg_only and (distance_marginalization or sg_integration in ("joint", "sg_phase")):
+    if sg_only and (distance_marginalization or sg_integration in JOINT_SG_MODES):
         raise ValueError("SG-only runs have no CBC distance to marginalize")
     replacements = {
         "__LABEL__": label,
@@ -812,6 +820,8 @@ def render_ini(
         distance_marginalization=distance_marginalization,
         sg_integration=sg_integration,
         sg_order=sg_order,
+        sg_partition=sg_partition,
+        sg_bounds=sg_bounds,
     )
     if template_settings["waveform_approximant"] in {
         "TEOBResumS_Dali",
@@ -888,6 +898,8 @@ def prepare_run(
     distance_marginalization: bool = False,
     sg_integration: str | None = None,
     sg_order: int = 16,
+    sg_partition=None,
+    sg_bounds=None,
 ) -> Path:
     waveform_suffix = (
         sine_gaussian_config.label_suffix + approximant_suffix + detector_suffix
@@ -898,8 +910,8 @@ def prepare_run(
         waveform_suffix = waveform_suffix.replace("_sg_", "_sg_only_", 1)
     if distance_marginalization:
         waveform_suffix += "_distmarg"
-    elif sg_integration in ("joint", "sg_phase"):
-        waveform_suffix += f"_{sg_integration}_q{sg_order}"
+    elif sg_integration in JOINT_SG_MODES:
+        waveform_suffix += sg_integration_suffix(sg_integration, sg_order, sg_partition, sg_bounds)
     if hypothesis == "student":
         run_band_count = band_count
         mode_suffix = "_detector_dependent_nu" if detector_dependent_nu else ""
@@ -949,6 +961,8 @@ def prepare_run(
             sine_gaussian_config=sine_gaussian_config,
             sg_only=sg_only,
             sine_gaussian_hrss_prior=sine_gaussian_hrss_prior,
+            epsilon_bounds=sg_bounds if sg_integration == "epsilon" else None,
+            intrinsic_bounds=sg_bounds if sg_integration == "intrinsic" else None,
         ),
         encoding="utf-8",
     )
@@ -976,6 +990,8 @@ def prepare_run(
             distance_marginalization=distance_marginalization,
             sg_integration=sg_integration,
             sg_order=sg_order,
+            sg_partition=sg_partition,
+            sg_bounds=sg_bounds,
         ),
         encoding="utf-8",
     )
@@ -1156,6 +1172,8 @@ def main() -> int:
                 distance_marginalization=args.distance_marginalization,
                 sg_integration=args.sg_integration,
                 sg_order=args.sg_order,
+                sg_partition=args.sg_partition,
+                sg_bounds=args.sg_bounds,
             )
             if not args.dry_run:
                 submit_run(ini_path, submit_directory=submit_directory)

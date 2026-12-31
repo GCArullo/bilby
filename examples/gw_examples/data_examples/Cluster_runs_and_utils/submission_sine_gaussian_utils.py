@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ NLIVE_COHERENT_INDEPENDENT_UPLIFT = 500
 SINE_GAUSSIAN_HRSS_BOUNDS = (1e-24, 1e-20)
 SINE_GAUSSIAN_Q_BOUNDS = (0.1, 30.0)
 SINE_GAUSSIAN_TIME_OFFSET_BOUNDS = (-0.15, 0.15)
+JOINT_SG_MODES = ("sg_phase", "joint", "epsilon", "intrinsic")
 
 
 def positive_int(value: str) -> int:
@@ -40,12 +42,25 @@ def add_sine_gaussian_arguments(
     if not prefix:
         parser.add_argument(
             "--sg-integration",
-            choices=("explicit", "distance", "sg_phase", "joint"),
-            help="Recovery only. Integrate CBC distance, SG phase, or both and SG hrss (joint).",
+            choices=("explicit", "distance", *JOINT_SG_MODES),
+            help=(
+                "Recovery only. Joint integrates distance, hrss and SG phase. "
+                "Epsilon samples the SG/CBC norm ratio. Intrinsic samples one common-distance "
+                "coefficient per coherent SG. Both integrate distance and the first SG phase."
+            ),
         )
         parser.add_argument(
             "--sg-order", type=positive_int, default=16,
             help="Gauss-Legendre order per panel for joint marginalization.",
+        )
+        parser.add_argument(
+            "--sg-partition", choices=("epsilon", "snr"),
+            help="Restrict the joint integral to one relative amplitude or SG network optimal SNR bin.",
+        )
+        parser.add_argument(
+            "--sg-bounds", type=float, nargs=2, metavar=("LOW", "HIGH"),
+            help="Partition limits (use inf for no upper cut), or log-uniform bounds for "
+                 "epsilon or intrinsic coefficients (unit hrss 1e-23 at 1 Gpc).",
         )
 
     def option(name: str) -> str:
@@ -500,12 +515,16 @@ def build_sine_gaussian_prior_block(
     minimum_frequency,
     maximum_frequency,
     hrss_prior: str = "loguniform",
+    epsilon_bounds=None,
+    intrinsic_bounds=None,
 ):
     return _build_sine_gaussian_prior_block(
         config,
         minimum_frequency=minimum_frequency,
         maximum_frequency=maximum_frequency,
         hrss_prior=hrss_prior,
+        epsilon_bounds=epsilon_bounds,
+        intrinsic_bounds=intrinsic_bounds,
     )
 
 
@@ -516,14 +535,38 @@ def combine_prior_blocks(*blocks: str) -> str:
 def resolve_sg_integration(args: argparse.Namespace) -> None:
     if args.distance_marginalization and args.sg_integration not in (None, "distance"):
         raise ValueError("--distance-marginalization conflicts with --sg-integration")
+    if args.sg_partition and args.sg_integration != "joint":
+        raise ValueError("--sg-partition requires --sg-integration joint")
+    direct = args.sg_integration in ("epsilon", "intrinsic")
+    if args.sg_partition or direct:
+        if getattr(args, "sine_gaussian_hrss_prior", "loguniform") != "loguniform":
+            raise ValueError("Cannot combine this SG option with a uniform hrss prior")
+        if not args.sg_bounds:
+            raise ValueError("Specify --sg-bounds LOW HIGH")
+        low, high = args.sg_bounds
+        if not 0 <= low < high or (direct and (low == 0 or not math.isfinite(high))):
+            raise ValueError("Invalid SG bounds. Direct sampling needs finite positive limits")
+    elif args.sg_bounds:
+        raise ValueError("--sg-bounds requires a partition, epsilon or intrinsic sampling")
     if args.sg_integration == "distance":
         args.distance_marginalization = True
-    if args.sg_integration in ("joint", "sg_phase"):
-        if (args.likelihood != "gaussian" or args.num_sine_gaussians != 1
+    if args.sg_integration in JOINT_SG_MODES:
+        if (args.likelihood != "gaussian" or args.num_sine_gaussians < 1
                 or args.sine_gaussian_mode != "coherent" or getattr(args, "sg_only", False)):
-            raise ValueError("SG marginalization requires Gaussian CBC + one shared-sky SG")
+            raise ValueError("SG marginalization requires Gaussian CBC + shared-sky SGs")
+        if args.sg_integration != "intrinsic" and args.num_sine_gaussians != 1:
+            raise ValueError("This SG integration mode requires one shared-sky SG")
         if args.sg_order < 2:
             raise ValueError("--sg-order must be at least 2")
+
+
+def sg_integration_suffix(mode, order, partition, bounds):
+    suffix = f"_{mode}_q{order}"
+    if partition:
+        suffix += f"_{partition}"
+    if bounds:
+        suffix += "_" + "_".join(str(x).replace(".", "p") for x in bounds)
+    return suffix
 
 
 def apply_sine_gaussian_waveform_settings(
@@ -534,13 +577,16 @@ def apply_sine_gaussian_waveform_settings(
     distance_marginalization: bool = False,
     sg_integration: str | None = None,
     sg_order: int = 16,
+    sg_partition=None,
+    sg_bounds=None,
 ) -> str:
-    if sg_integration in ("joint", "sg_phase"):
-        if (distance_marginalization or sg_order < 2 or config.total_components != 1
+    if sg_integration in JOINT_SG_MODES:
+        if (distance_marginalization or sg_order < 2 or not config.enabled
+                or (sg_integration != "intrinsic" and config.total_components != 1)
                 or config.mode != "coherent"
                 or (_ini_setting(ini_text, "likelihood-type") or "").split(".")[-1]
                 != "GravitationalWaveTransient"):
-            raise ValueError("SG marginalization requires Gaussian CBC + one shared-sky SG")
+            raise ValueError("Invalid SG integration settings for Gaussian CBC + shared-sky SGs")
         if any(parse_template_value(_ini_setting(ini_text, key) or "False") for key in (
             "time-marginalization", "phase-marginalization", "calibration-marginalization",
             "reweighting-configuration", "reweight-nested-samples",
@@ -582,12 +628,18 @@ def apply_sine_gaussian_waveform_settings(
     updated = replace_line(
         updated, "distance-marginalization", str(distance_marginalization)
     )
-    if sg_integration in ("joint", "sg_phase"):
+    if sg_integration in JOINT_SG_MODES:
+        kwargs = dict(sg_mode=sg_integration, sg_order=sg_order)
+        if sg_partition:
+            low, high = sg_bounds
+            kwargs.update(sg_partition=sg_partition, sg_lower=low)
+            if math.isfinite(high):
+                kwargs["sg_upper"] = high
         module = "bilby.gw.likelihood.joint_cbc_sg."
         settings = {
             "likelihood-type": module + "JointCBCSGTransient",
             "generation-function": module + "generate_joint_parameters",
-            "extra-likelihood-kwargs": repr(dict(sg_mode=sg_integration, sg_order=sg_order)),
+            "extra-likelihood-kwargs": repr(kwargs),
             "distance-marginalization-lookup-table": "None",
             "calibration-lookup-table": "None",
             "jitter-time": "False",
@@ -707,6 +759,8 @@ def _build_sine_gaussian_prior_block(
     minimum_frequency,
     maximum_frequency,
     hrss_prior: str,
+    epsilon_bounds=None,
+    intrinsic_bounds=None,
 ) -> str:
     if not config.enabled:
         return ""
@@ -722,18 +776,30 @@ def _build_sine_gaussian_prior_block(
     if hrss_prior not in {"loguniform", "uniform"}:
         raise ValueError(f"Unknown sine-Gaussian hrss prior: {hrss_prior}")
 
+    if epsilon_bounds is not None and (
+        config.mode != "coherent" or config.total_components != 1 or hrss_prior != "loguniform"
+    ):
+        raise ValueError("Epsilon requires one coherent SG and replaces the hrss prior")
+    if intrinsic_bounds is not None and (
+        config.mode != "coherent" or epsilon_bounds is not None or hrss_prior != "loguniform"
+    ):
+        raise ValueError("Intrinsic coefficients replace coherent SG hrss priors")
     lines = []
     if config.mode == "coherent":
+        amplitude = "intrinsic_epsilon" if intrinsic_bounds is not None else "hrss"
         for index in range(config.total_components):
             lines.extend(
                 _sine_gaussian_prior_lines(
                     prefix=f"sine_gaussian_{index}_",
                     upper_bound_name=(
-                        None if index == 0 else f"sine_gaussian_{index - 1}_hrss"
+                        None if index == 0 else f"sine_gaussian_{index - 1}_{amplitude}"
                     ),
                     frequency_minimum=frequency_minimum,
                     frequency_maximum=frequency_maximum,
                     hrss_prior=hrss_prior,
+                    epsilon_bounds=epsilon_bounds,
+                    amplitude=amplitude,
+                    bounds=intrinsic_bounds or SINE_GAUSSIAN_HRSS_BOUNDS,
                 )
             )
     elif config.mode == "coherent-independent":
@@ -791,12 +857,19 @@ def _sine_gaussian_prior_lines(
     frequency_minimum: float,
     frequency_maximum: float,
     hrss_prior: str,
+    epsilon_bounds=None,
+    amplitude="hrss",
+    bounds=SINE_GAUSSIAN_HRSS_BOUNDS,
 ) -> list[str]:
-    if upper_bound_name is None:
+    name = prefix + amplitude
+    if epsilon_bounds is not None:
+        lower, upper = epsilon_bounds
+        amplitude_line = f"sg_epsilon = LogUniform(name='sg_epsilon', minimum={lower}, maximum={upper})"
+    elif upper_bound_name is None:
         prior_class = "Uniform" if hrss_prior == "uniform" else "LogUniform"
-        hrss_line = (
-            f"{prefix}hrss = {prior_class}(name='{prefix}hrss', "
-            f"minimum={SINE_GAUSSIAN_HRSS_BOUNDS[0]}, maximum={SINE_GAUSSIAN_HRSS_BOUNDS[1]})"
+        amplitude_line = (
+            f"{name} = {prior_class}(name='{name}', "
+            f"minimum={bounds[0]}, maximum={bounds[1]})"
         )
     else:
         prior_class = (
@@ -804,14 +877,14 @@ def _sine_gaussian_prior_lines(
             if hrss_prior == "uniform"
             else "ConditionalUpperBoundedLogUniform"
         )
-        hrss_line = (
-            f"{prefix}hrss = bilby.gw.prior.{prior_class}("
-            f"name='{prefix}hrss', minimum={SINE_GAUSSIAN_HRSS_BOUNDS[0]}, "
-            f"maximum={SINE_GAUSSIAN_HRSS_BOUNDS[1]}, "
+        amplitude_line = (
+            f"{name} = bilby.gw.prior.{prior_class}("
+            f"name='{name}', minimum={bounds[0]}, "
+            f"maximum={bounds[1]}, "
             f"upper_bound_name='{upper_bound_name}')"
         )
     return [
-        hrss_line,
+        amplitude_line,
         (
             f"{prefix}Q = Uniform(name='{prefix}Q', "
             f"minimum={SINE_GAUSSIAN_Q_BOUNDS[0]}, maximum={SINE_GAUSSIAN_Q_BOUNDS[1]})"

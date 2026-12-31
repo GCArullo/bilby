@@ -275,6 +275,11 @@ class GravitationalWaveTransient(Likelihood):
         log_l_sine_gaussian: float
             :math:`c_0`
         """
+        if any(key.endswith("_intrinsic_epsilon") for key in parameters):
+            raise ValueError(
+                "Common-distance SG amplitudes require JointCBCSGTransient with "
+                "sg_mode='intrinsic' for distance marginalization"
+            )
         cbc_polarizations = waveform_polarizations.component_polarizations["cbc"]
         d_inner_h = 0
         h_inner_h = 0

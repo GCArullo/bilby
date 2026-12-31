@@ -38,6 +38,7 @@ from container_creation.submission_container_utils import (
     resolve_container_image,
 )
 from submission_sine_gaussian_utils import (
+    JOINT_SG_MODES,
     SINE_GAUSSIAN_HRSS_BOUNDS,
     SINE_GAUSSIAN_Q_BOUNDS,
     SINE_GAUSSIAN_TIME_OFFSET_BOUNDS,
@@ -52,6 +53,7 @@ from submission_sine_gaussian_utils import (
     require_supported_sine_gaussian_source_model,
     resolve_sg_integration,
     resolve_sine_gaussian_configurations,
+    sg_integration_suffix,
     sine_gaussian_frequency_bounds,
     validate_submission_local_paths,
 )
@@ -1420,6 +1422,8 @@ def render_prior(
         sine_gaussian_config,
         minimum_frequency=template_settings["minimum_frequency"],
         maximum_frequency=template_settings["maximum_frequency"],
+        epsilon_bounds=args.sg_bounds if getattr(args, "sg_integration", None) == "epsilon" else None,
+        intrinsic_bounds=args.sg_bounds if getattr(args, "sg_integration", None) == "intrinsic" else None,
     )
     rendered = prior_template.replace(
         "__NU_PRIORS__",
@@ -1574,7 +1578,7 @@ def render_ini(
         rendered = apply_frequency_domain_injection_ini_settings(rendered)
     else:
         rendered = replace_line(rendered, "data-format", "hdf5")
-    if getattr(args, "sg_integration", None) not in ("joint", "sg_phase"):
+    if getattr(args, "sg_integration", None) not in JOINT_SG_MODES:
         rendered = disable_calibration_settings(rendered)
     rendered = replace_line(
         rendered,
@@ -1647,6 +1651,8 @@ def render_ini(
         distance_marginalization=args.distance_marginalization,
         sg_integration=getattr(args, "sg_integration", None),
         sg_order=getattr(args, "sg_order", 16),
+        sg_partition=getattr(args, "sg_partition", None),
+        sg_bounds=getattr(args, "sg_bounds", None),
     )
     return rendered
 
@@ -1683,8 +1689,10 @@ def write_run_files(
     )
     if args.distance_marginalization:
         label += "_distmarg"
-    elif getattr(args, "sg_integration", None) in ("joint", "sg_phase"):
-        label += f"_{args.sg_integration}_q{args.sg_order}"
+    elif getattr(args, "sg_integration", None) in JOINT_SG_MODES:
+        label += sg_integration_suffix(
+            args.sg_integration, args.sg_order, args.sg_partition, args.sg_bounds
+        )
     run_num_frequency_bands = (
         args.num_frequency_bands
         if hypothesis == "student"

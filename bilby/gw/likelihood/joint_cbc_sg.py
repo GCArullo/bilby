@@ -1,4 +1,4 @@
-"""Gaussian likelihood for a CBC and one coherent, shared-sky sine-Gaussian."""
+"""Gaussian likelihood for a CBC and coherent, shared-sky sine-Gaussians."""
 
 import numpy as np
 from scipy.special import i0e, logsumexp, roots_legendre
@@ -8,12 +8,13 @@ from bilby.core.utils import random
 from bilby.core.utils.parallel import sampling_convenience_dump as context
 from bilby.gw import conversion as conv
 from bilby.gw.prior import UniformSourceFrame
-from bilby.gw.source import cbc_plus_sine_gaussians
+from bilby.gw.source import cbc_plus_sine_gaussians, sinegaussian
 from .base import GravitationalWaveTransient
 
 D, H, P = "luminosity_distance", "sine_gaussian_0_hrss", "sine_gaussian_0_phase_offset"
 E = "sg_epsilon"
-D0, H0 = 1000.0, 1.0e-23
+D0 = 1000.0
+H0 = conv.intrinsic_sg_hrss(1., D0)
 REF = {D: D0, H: H0, P: 0.0}
 
 
@@ -47,8 +48,8 @@ def rule(prior, order, linear=False, breaks=()):
 class JointCBCSGTransient(GravitationalWaveTransient):
     """Average over SG phase alone or jointly with distance and SG amplitude.
 
-    Requires detector-frame parameters and independent physical priors on
-    luminosity distance, hrss and SG phase. Use generate_joint_parameters
+    Requires detector-frame parameters and independent priors on luminosity
+    distance, SG amplitudes and the first SG phase. Use generate_joint_parameters
     for posterior conversion. Native CBC phase marginalization must be off.
 
     In joint mode, sg_partition="epsilon" or "snr" restricts the integral
@@ -58,6 +59,9 @@ class JointCBCSGTransient(GravitationalWaveTransient):
     In epsilon mode supply a log-uniform sg_epsilon prior instead of hrss.
     Only distance and SG phase are integrated. The physical hrss follows
     from the distance, waveform shapes and sampled amplitude ratio.
+    In intrinsic mode each sine_gaussian_i_intrinsic_epsilon multiplies a
+    fixed SG template. All components scale as 1 / luminosity_distance.
+    Integrate distance and the first SG phase, and sample the other phases.
     sg_order is the Gauss-Legendre order on each of 24 panels per axis.
     """
 
@@ -93,7 +97,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             or calibration_lookup_table is not None
         ):
             raise ValueError("Disable native marginalizations and lookup tables")
-        if sg_mode not in ("joint", "sg_phase", "epsilon") or int(sg_order) != sg_order or sg_order < 2:
+        if (sg_mode not in ("joint", "sg_phase", "epsilon", "intrinsic")
+                or int(sg_order) != sg_order or sg_order < 2):
             raise ValueError("Invalid mode or order")
         if waveform_generator.frequency_domain_source_model is not cbc_plus_sine_gaussians:
             raise ValueError("Expected cbc_plus_sine_gaussians")
@@ -107,14 +112,23 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         elif self.sg_lower != 0 or sg_upper is not None:
             raise ValueError("Bounds require an SG partition")
         sg = {k for k in priors if "sine_gaussian" in k or k == E}
+        amplitude = "intrinsic_epsilon" if sg_mode == "intrinsic" else "hrss"
+        count = sum(k.endswith("_intrinsic_epsilon") for k in sg) if sg_mode == "intrinsic" else 1
+        self.sg_prefixes = tuple(f"sine_gaussian_{i}_" for i in range(count))
         expected = {
-            "sine_gaussian_0_" + k
-            for k in ("hrss", "phase_offset", "Q", "time_offset", "frequency")
+            prefix + k for prefix in self.sg_prefixes
+            for k in (amplitude, "phase_offset", "Q", "time_offset", "frequency")
         }
+        self.amplitude_key = "sine_gaussian_0_" + amplitude
         if sg_mode == "epsilon":
             expected.remove(H)
             expected.add(E)
-        if sg != expected or any(
+            self.amplitude_key = E
+        if not count or sg != expected:
+            raise ValueError(f"Expected complete coherent SG priors indexed from zero for sg_mode={sg_mode}")
+        if sg_mode == "intrinsic" and any(priors[prefix + amplitude].minimum < 0 for prefix in self.sg_prefixes):
+            raise ValueError("Intrinsic SG amplitudes must be non-negative")
+        if any(
             k in priors
             for k in (
                 "redshift",
@@ -125,8 +139,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
                 "total_mass_source",
             )
         ):
-            raise ValueError("Need one coherent SG and detector-frame masses")
-        dp, hp, ph = (priors[k] for k in (D, E if sg_mode == "epsilon" else H, P))
+            raise ValueError("Need detector-frame masses and luminosity distance")
+        dp, hp, ph = (priors[k] for k in (D, self.amplitude_key, P))
         if (sg_mode == "epsilon" or sg_partition) and type(hp) is not LogUniform:
             raise ValueError("Require a log-uniform amplitude prior")
         if (
@@ -153,8 +167,9 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             if not all(np.array_equal(i.frequency_mask, self.band) for i in self.interferometers):
                 raise ValueError("Epsilon requires a common detector band")
         keys = (P,) if sg_mode == "sg_phase" else (D, H, P)
-        # Bilby collects these fields from each conditional draw. In
-        # epsilon mode H is derived and has no separate prior.
+        # Bilby also collects derived physical amplitudes from each draw.
+        if sg_mode == "intrinsic":
+            keys += tuple(prefix + "hrss" for prefix in self.sg_prefixes[1:])
         self._marginalized_parameters.extend(keys)
         for k in keys:
             if k in priors:
@@ -202,11 +217,20 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             p.pop(key, None)
         p.update(REF)
         p.update(self.get_sky_frame_parameters(p))
+        if self.sg_mode == "intrinsic":
+            # C contains the CBC and all SGs with sampled phases. Isolate
+            # SG 0 so <C,S> includes every overlap with its unknown phase.
+            first = {
+                k: p.pop("sine_gaussian_0_" + k)
+                for k in ("hrss", "phase_offset", "Q", "time_offset", "frequency")
+            }
+            p.pop(self.amplitude_key)
+            sg0 = sinegaussian(self.waveform_generator.frequency_array, **first)
         wave = self.waveform_generator.frequency_domain_strain(p)
         if wave is None:
             return None, None
-        cbc = wave.component_polarizations["cbc"]
-        ratio = None
+        cbc = wave if self.sg_mode == "intrinsic" else wave.component_polarizations["cbc"]
+        ratio = 1.0 if self.sg_mode == "intrinsic" else None
         if self.sg_mode == "epsilon" or self.sg_partition == "epsilon":
             # Common frequency spacing and normalization cancel. These
             # norms precede antenna projection and detector calibration.
@@ -219,7 +243,10 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         z = b = 0j
         for ifo in self.interferometers:
             C = self._compute_full_waveform(cbc, ifo, p)
-            S = self._compute_full_waveform(wave, ifo, p) - C
+            if self.sg_mode == "intrinsic":
+                S = self._compute_full_waveform(sg0, ifo, p)
+            else:
+                S = self._compute_full_waveform(wave, ifo, p) - C
             A += ifo.inner_product(C).real
             C2 += ifo.optimal_snr_squared(C).real
             S2 += ifo.optimal_snr_squared(S).real
@@ -269,8 +296,8 @@ class JointCBCSGTransient(GravitationalWaveTransient):
             return np.nan_to_num(-np.inf)
         if self.sg_mode == "sg_phase":
             return float(angles(t, D0 / parameters[D], parameters[H] / H0))
-        if self.sg_mode == "epsilon":
-            v = parameters[E] * ratio * self.u
+        if self.sg_mode in ("epsilon", "intrinsic"):
+            v = parameters[self.amplitude_key] * ratio * self.u
             return float(logsumexp(angles(t, self.u, v) + self.ld))
         if self.sg_partition:
             return self._partial(t, ratio)
@@ -299,8 +326,11 @@ class JointCBCSGTransient(GravitationalWaveTransient):
         if self.sg_mode == "joint":
             limits = self._limits(t, ratio) if self.sg_partition else None
             p[D], p[H] = draw_pair(t, self.priors[D], self.priors[H], random.rng, limits)
-        elif self.sg_mode == "epsilon":
-            p[D], p[H] = draw_pair(t, self.priors[D], None, random.rng, scale=p[E] * ratio)
+        elif self.sg_mode in ("epsilon", "intrinsic"):
+            scale = p[self.amplitude_key] * ratio
+            p[D], p[H] = draw_pair(t, self.priors[D], None, random.rng, scale=scale)
+            for prefix in self.sg_prefixes[1:]:
+                p[prefix + "hrss"] = conv.intrinsic_sg_hrss(p[prefix + "intrinsic_epsilon"], p[D])
         r = t[3] - (D0 / p[D]) * t[4]
         p[P] = random.rng.vonmises(-np.angle(r), (p[H] / H0) * abs(r))
         return p

@@ -236,3 +236,56 @@ def test_sg_partial_evidences_and_direct_epsilon():
     post = generate_joint_parameters(DataFrame([point] * 4), likelihood=like, priors=physical)
     np.testing.assert_allclose(post[H] * post[D] / (H0 * D0 * ratio), post[E])
     assert H not in physical and post[D].nunique() == 4
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_intrinsic_sg_common_distance(count):
+    from pandas import DataFrame
+    from scipy.special import logsumexp
+    from bilby.gw.likelihood.joint_cbc_sg import D, P, JointCBCSGTransient, generate_joint_parameters
+
+    ifos, generator, point = _setup()
+    point.pop("sine_gaussian_0_hrss")
+    priors = bilby.core.prior.PriorDict({D: bilby.core.prior.Uniform(400, 1800, name=D)})
+    physical = {k: v for k, v in point.items() if not k.startswith("sine_gaussian_")}
+    prefixes = [f"sine_gaussian_{i}_" for i in range(count)]
+    for i, prefix in enumerate(prefixes):
+        # Deliberately overlapping bursts, with different phases.
+        key = prefix + "intrinsic_epsilon"
+        point[key] = 3. / (i + 1)
+        priors[key] = bilby.core.prior.LogUniform(0.01, 10, name=key)
+        for field, value in dict(Q=8., frequency=120. + i, time_offset=.01, phase_offset=.4 + i).items():
+            point[prefix + field] = physical[prefix + field] = value
+            priors[prefix + field] = bilby.core.prior.DeltaFunction(value, name=prefix + field)
+        physical[prefix + "hrss"] = point[key] * 1.e-23
+    priors[P] = bilby.core.prior.Uniform(-np.pi, np.pi, name=P)
+    like = JointCBCSGTransient(ifos, generator, priors, sg_mode="intrinsic")
+    reference = generator.frequency_domain_strain(physical)
+    doubled = generator.frequency_domain_strain({**point, D: 2000.})
+    for pol in ("plus", "cross"):
+        np.testing.assert_allclose(2 * doubled[pol], reference[pol], rtol=1e-10, atol=1e-35)
+
+    # Integrate the full detector strain over phase and distance independently.
+    phases = np.linspace(-np.pi, np.pi, 256, endpoint=False)
+    distance, weights = np.polynomial.legendre.leggauss(128)
+    u = 1000 / (1100 + 700 * distance)
+    values = []
+    for phi in phases:
+        wave = generator.frequency_domain_strain({**physical, P: phi})
+        logl = 0.
+        for ifo in ifos:
+            h = ifo.get_detector_response(wave, physical)
+            logl += u * ifo.inner_product(h).real - .5 * u**2 * ifo.optimal_snr_squared(h).real
+        values.append(logl)
+    expected = logsumexp(values, b=weights / (2 * len(phases)))
+    assert like.log_likelihood_ratio(point) == pytest.approx(expected, abs=1e-8)
+    post = generate_joint_parameters(DataFrame([point] * 3), likelihood=like, priors=priors)
+    assert post[D].nunique() == post[P].nunique() == 3
+    for prefix in prefixes:
+        np.testing.assert_allclose(post[prefix + "hrss"] * post[D] / 1.e-20,
+                                   post[prefix + "intrinsic_epsilon"])
+    explicit = bilby.gw.likelihood.GravitationalWaveTransient(ifos, generator)
+    for row in post.to_dict("records"):
+        total = row["H1_log_likelihood"] + row["L1_log_likelihood"]
+        row = {k: v for k, v in row.items() if not k.endswith("_intrinsic_epsilon")}
+        assert total == pytest.approx(explicit.log_likelihood_ratio(row), abs=1e-8)

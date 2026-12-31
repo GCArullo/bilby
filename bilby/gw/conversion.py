@@ -284,6 +284,11 @@ def convert_to_lal_binary_black_hole_parameters(parameters):
     return converted_parameters, added_keys
 
 
+def intrinsic_sg_hrss(epsilon, luminosity_distance):
+    """Per-polarization SG hrss in Hz^(-1/2) for common distance in Mpc."""
+    return 1.e-20 * epsilon / luminosity_distance
+
+
 def convert_to_cbc_plus_sine_gaussian_parameters(parameters):
     """Extend CBC parameters with sine-Gaussian burst specifications.
 
@@ -299,7 +304,10 @@ def convert_to_cbc_plus_sine_gaussian_parameters(parameters):
         entries describing coherent and/or incoherent sine-Gaussian components.
         Coherent components use keys of the form ``sine_gaussian_<index>_<field>``
         where ``field`` is one of ``hrss``, ``Q``, ``frequency``, ``time_offset``
-        or ``phase_offset``.  Incoherent components use keys of the form
+        or ``phase_offset``. For common-distance components replace ``hrss``
+        by ``intrinsic_epsilon``. The dimensionless coefficient gives
+        ``hrss = intrinsic_epsilon * 1e-20 / luminosity_distance`` with
+        distance in Mpc. Incoherent components use keys of the form
         ``sine_gaussian_<index>_<detector>_<field>`` where ``detector`` is the
         interferometer name and ``field`` matches the coherent set.
         Independently localized coherent components use
@@ -325,7 +333,7 @@ def convert_to_sine_gaussian_parameters(parameters):
     added_keys = []
 
     sine_gaussian_pattern = re.compile(
-        r"sine_gaussian_(\d+)_(hrss|Q|frequency|time_offset|phase_offset)"
+        r"sine_gaussian_(\d+)_(hrss|intrinsic_epsilon|Q|frequency|time_offset|phase_offset)"
     )
     independent_pattern = re.compile(
         r"independent_sine_gaussian_(\d+)_(hrss|Q|frequency|time_offset|phase_offset)"
@@ -413,6 +421,11 @@ def convert_to_sine_gaussian_parameters(parameters):
 
         for index in sorted(grouped_parameters):
             parameter_set = grouped_parameters[index]
+            if "intrinsic_epsilon" in parameter_set:
+                # Recompute even if a reconstructed hrss accompanies the coefficient.
+                parameter_set["hrss"] = intrinsic_sg_hrss(
+                    parameter_set.pop("intrinsic_epsilon"), converted_parameters["luminosity_distance"]
+                )
             missing_fields = required_fields.difference(parameter_set)
             if missing_fields:
                 raise KeyError(

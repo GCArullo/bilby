@@ -636,3 +636,21 @@ def test_direct_epsilon_recovery_keeps_cbc_injection(monkeypatch, tmp_path):
         ini = (tmp_path / "ini_files" / (prior.stem + ".ini")).read_text()
         assert "calibration-model=CubicSpline" in ini
         assert "'sg_mode': 'epsilon'" in ini
+
+
+def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
+    module = load_submit_runs_injection_module()
+    stub_injection_staging(monkeypatch, module, tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "3",
+        "--sg-integration", "intrinsic", "--sg-bounds", "0.1", "1000",
+        "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
+    ])
+    assert module.main() == 0
+    prior, = (tmp_path / "Priors").glob("*intrinsic*.prior")
+    text = prior.read_text()
+    assert "_hrss" not in text and "sg_epsilon =" not in text
+    assert "sine_gaussian_0_intrinsic_epsilon = LogUniform" in text
+    assert "upper_bound_name='sine_gaussian_1_intrinsic_epsilon'" in text
+    ini = (tmp_path / "ini_files" / (prior.stem + ".ini")).read_text()
+    assert "'sg_mode': 'intrinsic'" in ini and "generate_joint_parameters" in ini

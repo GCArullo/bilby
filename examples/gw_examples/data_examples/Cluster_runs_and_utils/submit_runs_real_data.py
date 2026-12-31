@@ -22,6 +22,7 @@ from container_creation.submission_container_utils import (
     resolve_container_image,
 )
 from submission_sine_gaussian_utils import (
+    JOINT_SG_MODES,
     add_sine_gaussian_arguments,
     apply_sine_gaussian_waveform_settings,
     build_sine_gaussian_prior_block,
@@ -486,6 +487,7 @@ def render_prior(
     sg_only: bool = False,
     sine_gaussian_hrss_prior: str = "loguniform",
     epsilon_bounds=None,
+    intrinsic_bounds=None,
 ) -> str:
     nu_prior_block = ""
     if include_nu_priors:
@@ -500,6 +502,7 @@ def render_prior(
         maximum_frequency=template_settings["maximum_frequency"],
         hrss_prior=sine_gaussian_hrss_prior,
         epsilon_bounds=epsilon_bounds,
+        intrinsic_bounds=intrinsic_bounds,
     )
     if sg_only:
         # Keep the reference epoch and sky priors: fixing these would change
@@ -661,7 +664,7 @@ def render_ini(
     sg_partition=None,
     sg_bounds=None,
 ) -> str:
-    if sg_only and (distance_marginalization or sg_integration in ("joint", "sg_phase", "epsilon")):
+    if sg_only and (distance_marginalization or sg_integration in JOINT_SG_MODES):
         raise ValueError("SG-only runs have no CBC distance to marginalize")
     replacements = {
         "__LABEL__": label,
@@ -886,7 +889,7 @@ def prepare_run(
         waveform_suffix = waveform_suffix.replace("_sg_", "_sg_only_", 1)
     if distance_marginalization:
         waveform_suffix += "_distmarg"
-    elif sg_integration in ("joint", "sg_phase", "epsilon"):
+    elif sg_integration in JOINT_SG_MODES:
         waveform_suffix += sg_integration_suffix(sg_integration, sg_order, sg_partition, sg_bounds)
     if hypothesis == "student":
         run_band_count = band_count
@@ -938,6 +941,7 @@ def prepare_run(
             sg_only=sg_only,
             sine_gaussian_hrss_prior=sine_gaussian_hrss_prior,
             epsilon_bounds=sg_bounds if sg_integration == "epsilon" else None,
+            intrinsic_bounds=sg_bounds if sg_integration == "intrinsic" else None,
         ),
         encoding="utf-8",
     )

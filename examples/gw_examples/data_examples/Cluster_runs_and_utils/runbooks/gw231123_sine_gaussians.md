@@ -188,6 +188,53 @@ GW231123 NRsur + 1 SG (coherent):
 python "$REAL" --event GW231123 --likelihood gaussian --num-sine-gaussians 1 --sine-gaussian-mode coherent --maxmcmc "$MAXMCMC"
 ```
 
+### Coherent SG amplitude options
+
+Both recovery launchers support three amplitude parametrizations. Keep
+`--sine-gaussian-mode coherent` for the common CBC sky and polarization.
+
+| Amplitude | Runbook option | Distance dependence |
+| --- | --- | --- |
+| Independent physical hrss | `--sg-integration explicit` (default) | Only the CBC scales with distance. The one-SG `joint` mode integrates the same physical priors. |
+| Relative strain norm | `--sg-integration epsilon` | One SG scales with the CBC norm, including its dependence on the binary parameters. |
+| Intrinsic coefficient | `--sg-integration intrinsic` | The CBC and every SG share one inverse distance. Each SG has its own fixed template normalization. |
+
+For any positive number of coherent SGs, `intrinsic` uses
+
+$$
+h = \frac{1}{D_L}\left[H_{\rm CBC} + \sum_i \epsilon_i H_{{\rm SG},i}\right],
+\qquad
+h_{{\rm rss},i} = \frac{10^{-20}\,\epsilon_i}{D_L/\mathrm{Mpc}}\,\mathrm{Hz}^{-1/2}.
+$$
+
+The templates inside the brackets are distance independent. The dimensionless
+`sine_gaussian_i_intrinsic_epsilon` gives per-polarization hrss of
+$10^{-23}\,\mathrm{Hz}^{-1/2}$ at 1 Gpc for a unit coefficient. Its value
+does not depend on the CBC norm. Bilby integrates over distance and the
+phase of SG 0. It samples the remaining phases so that all interference
+terms enter the likelihood. The posterior includes each physical hrss.
+
+The example bounds reproduce the original hrss limits **at 1 Gpc only**.
+Choose finite positive bounds explicitly. The first coefficient is log-uniform
+on these bounds. As in the original multi-SG prior, each later coefficient
+is conditionally log-uniform between the lower limit and the preceding
+coefficient. The injection waveform and its amplitude convention are unchanged.
+
+```bash
+common=(--likelihood gaussian --sine-gaussian-mode coherent --num-sine-gaussians 3
+        --sg-integration intrinsic --sg-order 24 --sg-bounds 0.1 1000 --dry-run)
+python "$REAL" --event GW231123 "${common[@]}"
+python "$INJ" --base-dir "$BASE" --injection-noise zero-gaussian "${common[@]}"
+```
+
+For a hand-written Bilby Pipe INI, use `likelihood-type=JointCBCSGTransient`,
+`frequency-domain-source-model=bilby.gw.source.cbc_plus_sine_gaussians`
+and `extra-likelihood-kwargs={'sg_mode': 'intrinsic', 'sg_order': 24}`.
+Disable native marginalizations. Replace each independent hrss prior with
+the corresponding indexed coefficient prior, starting at index 0. Leave
+the conversion and generation functions at their defaults or use the
+functions written by the runbook.
+
 ### Coherent CBC and one SG with marginalization
 
 The following recovery options work with both launchers. Use the same CBC

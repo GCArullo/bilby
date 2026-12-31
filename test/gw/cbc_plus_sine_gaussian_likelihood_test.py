@@ -289,3 +289,95 @@ def test_intrinsic_sg_common_distance(count):
         total = row["H1_log_likelihood"] + row["L1_log_likelihood"]
         row = {k: v for k, v in row.items() if not k.endswith("_intrinsic_epsilon")}
         assert total == pytest.approx(explicit.log_likelihood_ratio(row), abs=1e-8)
+
+
+def test_intrinsic_marginalization_subsets():
+    from scipy.special import logsumexp, roots_legendre
+    from bilby.gw.likelihood.joint_cbc_sg import D, H, P, JointCBCSGTransient
+
+    ifos, generator, point = _setup()
+    amp = "sine_gaussian_0_intrinsic_epsilon"
+    point[amp] = point.pop(H) / 1.e-23
+    priors = {k: bilby.core.prior.DeltaFunction(v, name=k)
+              for k, v in point.items() if k.startswith("sine_gaussian_")}
+    priors[D] = bilby.core.prior.Uniform(800, 1200, name=D)
+    priors[amp] = bilby.core.prior.LogUniform(1., 5., name=amp)
+    priors[P] = bilby.core.prior.Uniform(-np.pi, np.pi, name=P)
+    # Independent quadrature in distance, log coefficient and periodic phase.
+    # Construct the two complex strains using the physical hrss convention.
+    wave = generator.frequency_domain_strain({**{k: v for k, v in point.items() if k != amp}, H: 1.e-23, P: 0.})
+    a = c2 = s2 = 0.
+    z = b = 0j
+    for ifo in ifos:
+        c = ifo.get_detector_response(wave.component_polarizations["cbc"], point)
+        s = ifo.get_detector_response(wave, point) - c
+        a += ifo.inner_product(c).real
+        c2 += ifo.optimal_snr_squared(c).real
+        s2 += ifo.optimal_snr_squared(s).real
+        z += ifo.inner_product(s).conjugate()
+        b += ifo.template_template_inner_product(c, s)
+    x, w = roots_legendre(64)
+    for mode, keys in [
+        ("explicit", []), ("distance", [D]), ("phase", [P]), ("amplitude", [amp]),
+        ("distance_phase", [D, P]), ("amplitude_phase", [amp, P]),
+        ("distance_amplitude", [D, amp]), ("all", [D, amp, P]),
+    ]:
+        like = JointCBCSGTransient(ifos, generator, priors.copy(), sg_mode="intrinsic", sg_marginalize=mode)
+        reduced = {k: v for k, v in point.items() if k not in keys}
+        assert like.meta_data["sg_integrated"] == keys
+        u = 1000 / (1000 + 200 * x[:, None, None]) if D in keys else 1.
+        e = 5**((x[:, None] + 1) / 2) if amp in keys else point[amp]
+        phi = np.linspace(-np.pi, np.pi, 128, endpoint=False) if P in keys else point[P]
+        v = u * e * np.exp(1j * phi)
+        ll = u * a + (v * z).real - .5 * (u**2 * c2 + abs(v)**2 * s2) - u * (v * b).real
+        weight = (w[:, None, None] / 2 if D in keys else 1.) * (w[:, None] / 2 if amp in keys else 1.)
+        expected = logsumexp(ll, b=weight) - np.log(np.size(phi))
+        assert like.log_likelihood_ratio(reduced) == pytest.approx(expected, abs=1.e-8)
+        draw = like.generate_posterior_sample_from_marginalized_likelihood(reduced)
+        assert all(draw[k] == reduced[k] for k in reduced)
+        assert all(priors[k].is_in_prior_range(draw[k]) for k in keys)
+        assert draw[H] * draw[D] / 1.e-20 == pytest.approx(draw[amp])
+
+
+def test_joint_intrinsic_overlapping_bursts():
+    from pandas import DataFrame
+    from scipy.special import logsumexp
+    from bilby.gw.likelihood.joint_cbc_sg import D, H, P, JointCBCSGTransient, generate_joint_parameters
+
+    ifos, generator, point = _setup()
+    point.pop(H)
+    priors = bilby.core.prior.ConditionalPriorDict({D: bilby.core.prior.Uniform(800, 1200, name=D)})
+    amp = "sine_gaussian_0_intrinsic_epsilon"
+    second = "sine_gaussian_1_intrinsic_epsilon"
+    priors[amp] = bilby.core.prior.LogUniform(.1, 4., name=amp)
+    priors[second] = bilby.gw.prior.ConditionalUpperBoundedLogUniform(.1, 4., upper_bound_name=amp, name=second)
+    for i in range(2):
+        prefix = f"sine_gaussian_{i}_"
+        for field in ("frequency", "time_offset", "Q"):
+            key = prefix + field
+            point[key] = point["sine_gaussian_0_" + field] + (i if field == "frequency" else 0)
+            priors[key] = bilby.core.prior.DeltaFunction(point[key], name=key)
+        priors[prefix + "phase_offset"] = bilby.core.prior.Uniform(-np.pi, np.pi, name=prefix + "phase_offset")
+    reduced = {k: v for k, v in point.items() if k not in (P, D)}
+    with pytest.raises(ValueError, match="power of two"):
+        JointCBCSGTransient(ifos, generator, priors, sg_mode="intrinsic", sg_marginalize="all", sg_points=100)
+    like = JointCBCSGTransient(ifos, generator, priors, sg_mode="intrinsic", sg_marginalize="all")
+    assert not priors.non_fixed_keys
+    nodes, weights = like._sg_nodes
+    assert np.all(nodes[second] <= nodes[amp])
+    assert np.mean(np.log(nodes[second] / .1) / np.log(40)) == pytest.approx(.25, abs=1.e-4)
+    logw, _ = like._multi_integrand(like._network_products(reduced), reduced, like._sg_nodes)
+    # Directly evaluate the full detector strain on representative quadrature nodes.
+    explicit = bilby.gw.likelihood.GravitationalWaveTransient(ifos, generator)
+    for i in (0, 1, 2):
+        p = dict(reduced, **{k: x[i] for k, x in nodes.items()})
+        phases = np.linspace(-np.pi, np.pi, 128, endpoint=False)
+        values = [explicit.log_likelihood_ratio({**p, P: phi}) for phi in phases]
+        assert logw[i] - weights[i] == pytest.approx(logsumexp(values) - np.log(len(phases)), abs=1.e-8)
+    diag = like.sg_quadrature_diagnostics(reduced)
+    assert diag["log_likelihood_ratio"] == like.log_likelihood_ratio(reduced)
+    assert 1 < diag["effective_points"] <= like.sg_points
+    post = generate_joint_parameters(DataFrame([reduced] * 3), likelihood=like, priors=priors)
+    assert np.all(post[second] <= post[amp])
+    for k in like.meta_data["sg_integrated"]:
+        assert post[k].nunique() == 3 and not priors[k].is_fixed

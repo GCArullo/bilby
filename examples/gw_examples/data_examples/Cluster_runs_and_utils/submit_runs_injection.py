@@ -1649,6 +1649,8 @@ def render_ini(
         distance_marginalization=args.distance_marginalization,
         sg_integration=getattr(args, "sg_integration", None),
         sg_order=getattr(args, "sg_order", 16),
+        sg_marginalize=getattr(args, "sg_marginalize", None),
+        sg_points=getattr(args, "sg_points", None),
         sg_partition=getattr(args, "sg_partition", None),
         sg_bounds=getattr(args, "sg_bounds", None),
     )
@@ -1689,7 +1691,8 @@ def write_run_files(
         label += "_distmarg"
     elif getattr(args, "sg_integration", None) in JOINT_SG_MODES:
         label += sg_integration_suffix(
-            args.sg_integration, args.sg_order, args.sg_partition, args.sg_bounds
+            args.sg_integration, args.sg_order, args.sg_partition, args.sg_bounds,
+            getattr(args, "sg_marginalize", None), getattr(args, "sg_points", None),
         )
     run_num_frequency_bands = (
         args.num_frequency_bands

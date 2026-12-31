@@ -644,6 +644,7 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", [
         str(SCRIPT_PATH), "--likelihood", "gaussian", "--num-sine-gaussians", "3",
         "--sg-integration", "intrinsic", "--sg-bounds", "0.1", "1000",
+        "--sg-marginalize", "all", "--sg-points", "131072",
         "--injection-noise", "zero-gaussian", "--dry-run", "--base-dir", str(tmp_path),
     ])
     assert module.main() == 0
@@ -654,3 +655,5 @@ def test_intrinsic_sg_recovery(monkeypatch, tmp_path):
     assert "upper_bound_name='sine_gaussian_1_intrinsic_epsilon'" in text
     ini = (tmp_path / "ini_files" / (prior.stem + ".ini")).read_text()
     assert "'sg_mode': 'intrinsic'" in ini and "generate_joint_parameters" in ini
+    assert "'sg_marginalize': 'all'" in ini and "'sg_points': 131072" in ini
+    assert "_all_n131072_" in prior.stem
